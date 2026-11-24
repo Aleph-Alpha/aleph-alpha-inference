@@ -65,7 +65,7 @@ def test_compressed_profile_reserves_max_prefill_shape(monkeypatch, source):
         ),
         scheduler_config=SimpleNamespace(max_num_seqs=64, max_num_batched_tokens=32768),
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=None),
-        parallel_config=SimpleNamespace(use_ubatching=False),
+        parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
     )
     from vllm.v1.worker.workspace import WorkspaceManager
 
@@ -105,7 +105,7 @@ def test_prefill_runtime_serves_every_request_count(monkeypatch):
         ),
         scheduler_config=SimpleNamespace(max_num_seqs=64, max_num_batched_tokens=32768),
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=None),
-        parallel_config=SimpleNamespace(use_ubatching=False),
+        parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
     )
     monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
     monkeypatch.setattr(backend, "_workspace_owner", lambda: (0, 0))
@@ -152,7 +152,7 @@ def test_eager_decode_sizes_share_one_bounded_arena(monkeypatch):
             hf_text_config=sparse_hf_config(index_compression=16, index_topk=2048),
         ),
         scheduler_config=SimpleNamespace(max_num_seqs=96, max_num_batched_tokens=32768),
-        parallel_config=SimpleNamespace(use_ubatching=False),
+        parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=128),
     )
     monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
@@ -167,7 +167,7 @@ def test_eager_decode_sizes_share_one_bounded_arena(monkeypatch):
         runtimes.append(self)
 
     monkeypatch.setattr(ServingCompressedLayer, "run", run)
-    cache = SimpleNamespace(storage=torch.empty(1))
+    cache = SimpleNamespace(storage=torch.empty(1), heads=4)
     # Each distinct eager decode size once, then a size beyond max_num_seqs
     # that a captured decode graph may still use.
     sizes = list(range(1, 97)) + [128]

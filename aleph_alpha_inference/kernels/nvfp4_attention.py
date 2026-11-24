@@ -3,7 +3,8 @@
 """Sparse prefill attention over paged NVFP4 K/V, without staging the context.
 
 See `nvfp4_attention.cu`: one CTA per query row gathers each selected token's
-K/V for all four KV groups once and dequantizes it into FP16 MMA fragments
+K/V for all KV groups (four, or two at TP 2) once and dequantizes it into FP16
+MMA fragments
 (FP32 accumulation). Outputs match BF16 attention over the dequantized cache
 to within its own rounding error.
 """
@@ -45,10 +46,11 @@ def nvfp4_attention(
 ):
     """Attention of each query row over its `used` selected keys.
 
-    `q` and `out` are [rows, 1, 48, 128] or [rows, 48, 128] BF16; `route`
-    holds logical key positions of request `requests[row]`, whose pages are
-    `table[request]` in `cache`, an NVFP4 cache of 128-token pages whose
-    page stride is a multiple of 256 bytes. Rows without keys get zeros.
+    `q` and `out` are [rows, 1, heads, 128] or [rows, heads, 128] BF16 with
+    twelve heads per KV head of `cache`; `route` holds logical key positions
+    of request `requests[row]`, whose pages are `table[request]` in `cache`,
+    an NVFP4 cache of 128-token pages whose page stride is a multiple of the
+    bytes of a token's K row (64 per KV head). Rows without keys get zeros.
     The data of `q`, `out` and `cache.storage` must start at 16-byte aligned
     addresses; this is not checked.
     With `only_tiles` ([ceil(rows / tile_rows)] int32), only rows of nonzero
@@ -56,6 +58,8 @@ def nvfp4_attention(
     """
     if out is None:
         out = torch.empty_like(q)
+    if _rows(q).shape[1] != 12 * cache.heads:
+        raise ValueError("Queries need twelve heads per KV head of the cache")
     native().nvfp4_attention(
         _rows(q),
         cache.storage,

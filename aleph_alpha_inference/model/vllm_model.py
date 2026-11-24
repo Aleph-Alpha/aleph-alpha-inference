@@ -10,6 +10,15 @@ Under torch.compile (VLLM_COMPILE) replay splits the model into two compiled
 regions, like Gemma's YOCO fast prefill: the encoder runs up to the first
 decoder layer's KV write, and the decoder runs on the whole batch or, in eager
 steps that trim, on the replay batch.
+
+Tensor parallelism splits a sparse layer's query and KV heads over the ranks
+like those of any attention layer. The layers select their keys with the
+query heads and the keys of KV head 0, though, which only the first rank has.
+Every rank therefore projects them from a copy of their weights
+(`RouteProjection`). The first rank does so too, although it has these heads:
+the same operation on the same weights gives every rank the same bits, so
+that all ranks select the same keys. The kernels take them as extra heads
+(`TPHeads`).
 """
 
 from typing import Any, cast
@@ -23,6 +32,7 @@ from vllm.forward_context import in_piecewise_cudagraph
 from vllm.logger import init_logger
 from vllm.model_executor.layers.attention import Attention
 from vllm.model_executor.layers.attention.attention import unified_kv_cache_update
+from vllm.model_executor.layers.linear import UnquantizedLinearMethod
 from vllm.model_executor.layers.quantization.fp8 import Fp8LinearMethod
 from vllm.model_executor.layers.quantization.online.fp8 import (
     Fp8PerBlockOnlineLinearMethod,
@@ -32,7 +42,11 @@ from vllm.models.deepseek_v41.decoder_replay_layers import DecoderReplayLayers
 from vllm.utils.torch_utils import _encode_layer_name
 
 from aleph_alpha_inference.kernels.sparse_layout import SparseCheckpointLayout
-from aleph_alpha_inference.kernels.vllm_backend import serving_backend
+from aleph_alpha_inference.kernels.vllm_backend import (
+    GROUP_HEADS,
+    serving_backend,
+    TPHeads,
+)
 from aleph_alpha_inference.bienenelfe1 import Bienenelfe1ForCausalLM
 from aleph_alpha_inference.model.vllm_replay import bounded_replay_enabled, replay_layout
 from aleph_alpha_inference.model.vllm_shared_kv import SharedKVAttention
@@ -64,17 +78,27 @@ class QueryWeightView:
 def sparse_attention(
     vllm_config, name, num_heads, head_dim, num_kv_heads, *, kv_source_name
 ):
-    """Sparse attention `name` over the KV cache of layer `kv_source_name`."""
+    """Sparse attention `name` over the KV cache of layer `kv_source_name`.
+
+    `num_heads` and `num_kv_heads` are the heads of this tensor-parallel rank.
+    With tensor parallelism the attention also takes the routing heads
+    (`TPHeads`).
+    """
     layout = SparseCheckpointLayout.from_hf_config(
         vllm_config.model_config.hf_text_config
     )
-    args = (num_heads, head_dim, head_dim**-0.5)
+    heads = TPHeads.of_rank(
+        num_heads,
+        num_kv_heads,
+        tensor_parallel=vllm_config.parallel_config.tensor_parallel_size > 1,
+    )
+    args = (heads.passed_q, head_dim, head_dim**-0.5)
     kwargs = {
-        "num_kv_heads": num_kv_heads,
+        "num_kv_heads": heads.passed_kv,
         "cache_config": vllm_config.cache_config,
         "quant_config": vllm_config.quant_config,
         "prefix": name,
-        "attn_backend": serving_backend(layout.index_compression),
+        "attn_backend": serving_backend(layout.index_compression, heads.kv),
     }
     if kv_source_name != name:
         return SharedKVAttention(*args, kv_source_name=kv_source_name, **kwargs)
@@ -86,6 +110,54 @@ def metadata_layer_name(attention):
     if isinstance(attention, SharedKVAttention):
         return attention.kv_source_name
     return attention.layer_name
+
+
+class RouteProjection(nn.Module):
+    """Projects hidden states to the routing heads on a tensor-parallel rank:
+    the query heads of the model's KV head 0 and, for a layer that writes KV,
+    that head's key.
+
+    The weight holds the rows of the layer's `q_proj` for these query heads,
+    followed by the rows of its `k_proj` for the key. vLLM loads only the
+    rank's own rows into `qkv_proj`; `load` copies these from the checkpoint.
+
+    Every rank uses it, the first one too, whose `qkv_proj` holds these rows:
+    a projection of another shape may round differently, and ranks whose
+    routing heads differ in one bit can select different keys.
+    """
+
+    def __init__(self, hidden_size, head_dim, *, with_key):
+        super().__init__()
+        self.query_rows = GROUP_HEADS * head_dim
+        self.key_rows = head_dim if with_key else 0
+        self.weight = nn.Parameter(
+            torch.empty(self.query_rows + self.key_rows, hidden_size),
+            requires_grad=False,
+        )
+        self.loaded = set()
+
+    def load(self, kind, weight):
+        """Copy the routing rows of the checkpoint's `q_proj` ("q") or
+        `k_proj` ("k") weight; a layer without key takes no "k"."""
+        if weight.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+            raise ValueError(
+                "Bienenelfe sparse serving with tensor parallelism requires "
+                f"unquantized attention projections, got {weight.dtype}"
+            )
+        start, rows = (
+            (0, self.query_rows) if kind == "q" else (self.query_rows, self.key_rows)
+        )
+        if rows:
+            self.weight.data[start : start + rows].copy_(weight[:rows])
+            self.loaded.add(kind)
+
+    def forward(self, hidden_states):
+        """The unnormalized routing queries [rows, 12 * head_dim] and, with a
+        key, the routing key [rows, head_dim]; None without."""
+        route = torch.nn.functional.linear(hidden_states, self.weight)
+        if not self.key_rows:
+            return route, None
+        return route[:, : self.query_rows], route[:, self.query_rows :]
 
 
 class NativeSparseAttention(nn.Module):
@@ -122,6 +194,26 @@ class NativeSparseAttention(nn.Module):
         if self.share_kv:
             self.k_norm = None
         self._query_weight_view = QueryWeightView(self.qkv_proj, self.q_size)
+        # The heads of this rank, and where the routing heads follow them in
+        # what the attention takes.
+        self.heads = TPHeads.of_rank(
+            self.num_heads,
+            self.num_kv_heads,
+            tensor_parallel=vllm_config.parallel_config.tensor_parallel_size > 1,
+        )
+        # Every rank projects the routing heads alike (see `RouteProjection`).
+        self.route_proj = None
+        if self.heads.route_q:
+            if not self._unquantized_projection():
+                raise ValueError(
+                    "Bienenelfe sparse serving with tensor parallelism requires "
+                    "unquantized attention projections"
+                )
+            self.route_proj = RouteProjection(
+                vllm_config.model_config.hf_text_config.hidden_size,
+                self.head_dim,
+                with_key=not self.share_kv,
+            )
         name = original.attn.layer_name
         context = vllm_config.compilation_config.static_forward_context
         del context[name]
@@ -138,6 +230,21 @@ class NativeSparseAttention(nn.Module):
         # Set on the first decoder replay layer, whose KV the replay layers'
         # `write_batch_kv` writes for every row before they run on their batch.
         self.decoder_replay_layers: DecoderReplayLayers | None = None
+
+    def _unquantized_projection(self):
+        """Whether `qkv_proj` applies the checkpoint's weights as they are.
+
+        Any other method may quantize them, some only after loading, and
+        `RouteProjection` would then project with other weights than
+        `qkv_proj`.
+        """
+        method = getattr(self.qkv_proj, "quant_method", None)
+        return isinstance(method, UnquantizedLinearMethod)
+
+    @property
+    def query_size(self):
+        """Width of the queries the attention takes (see `project`)."""
+        return self.attn.num_heads * self.head_dim
 
     def _query_projection(self, hidden_states):
         method = self.qkv_proj.quant_method
@@ -157,30 +264,55 @@ class NativeSparseAttention(nn.Module):
             )
         raise ValueError("Unsupported query-only projection quantization")
 
-    def _qkv(self, hidden_states):
-        qkv, _ = self.qkv_proj(hidden_states)
-        q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
-        k = self.k_norm(k.view(-1, self.num_kv_heads, self.head_dim))
-        return q, k, v.view(-1, self.num_kv_heads, self.head_dim)
+    def project(self, hidden_states):
+        """The normed queries [rows, query_size] and, unless the layer reads
+        another layer's KV, the normed keys and the values
+        [rows, KV heads, head_dim] that the attention takes; None otherwise.
 
-    def forward(self, positions, hidden_states):
+        With tensor parallelism the routing heads follow the rank's own
+        (`TPHeads`); every rank projects them with `route_proj`.
+        """
         if self.share_kv:
             q = self._query_projection(hidden_states)
             k = v = None
         else:
-            q, k, v = self._qkv(hidden_states)
-            replay = self.decoder_replay_layers
-            if replay is not None and replay.replay_batch is not None:
-                # `write_kv` already stored every row's KV; the cache summaries
-                # accumulate, so the replay batch's rows must not append again.
-                k = v = None
-        q = self.q_norm(q.view(-1, self.num_heads, self.head_dim)).flatten(1)
-        output = self.attn(q, k, v)
+            qkv, _ = self.qkv_proj(hidden_states)
+            q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
+            k = k.view(-1, self.num_kv_heads, self.head_dim)
+            v = v.view(-1, self.num_kv_heads, self.head_dim)
+        if self.route_proj is not None:
+            route_q, route_k = self.route_proj(hidden_states)
+            q = torch.cat([q, route_q], dim=-1)
+            if k is not None:
+                k = torch.cat([k, route_k[:, None]], dim=1)
+                # Shaped like the keys; the kernels do not read the last head.
+                v = torch.cat([v, v[:, :1]], dim=1)
+        q = self.q_norm(q.view(-1, self.attn.num_heads, self.head_dim)).flatten(1)
+        if k is not None:
+            k = self.k_norm(k)
+        return q, k, v
+
+    def attend(self, query, k, v):
+        """The layer's output for the `query`, `k` and `v` of `project`."""
+        output = self.attn(query, k, v)
+        if self.heads.route_q:
+            # The attention leaves the routing heads' output unwritten.
+            output = output.view(-1, self.attn.num_heads, self.head_dim)
+            output = output[:, : self.num_heads].flatten(1)
         return self.o_proj(output)[0]
+
+    def forward(self, positions, hidden_states):
+        q, k, v = self.project(hidden_states)
+        replay = self.decoder_replay_layers
+        if replay is not None and replay.replay_batch is not None:
+            # `write_kv` already stored every row's KV; the cache summaries
+            # accumulate, so the replay batch's rows must not append again.
+            k = v = None
+        return self.attend(q, k, v)
 
     def write_kv(self, hidden_states):
         """Store the KV `forward` would, without attending."""
-        _, k, v = self._qkv(hidden_states)
+        _, k, v = self.project(hidden_states)
         unified_kv_cache_update(k, v, self.attn.layer_name)
 
 
@@ -210,12 +342,11 @@ class ReplayEncoder(nn.Module):
         first = self.layers[-1]
         attention = first.self_attn
         x, residual = first.input_layernorm(hidden_states, residual)
-        q, k, v = attention._qkv(x)
-        q = attention.q_norm(q.view(-1, attention.num_heads, attention.head_dim))
+        q, k, v = attention.project(x)
         written = torch.ops.vllm.unified_kv_cache_update(
             k, v, _encode_layer_name(attention.attn.layer_name)
         )
-        return q.flatten(1), residual, written
+        return q, residual, written
 
 
 @support_torch_compile
@@ -235,7 +366,7 @@ class ReplayDecoder(nn.Module):
         # wrote this layer's KV.
         first = self.layers[0]
         attention = first.self_attn
-        hidden_states = attention.o_proj(attention.attn(query, None, None))[0]
+        hidden_states = attention.attend(query, None, None)
         hidden_states = first.post_attn_norm(hidden_states)
         hidden_states, residual = first.post_attention_layernorm(
             hidden_states, residual
@@ -245,11 +376,6 @@ class ReplayDecoder(nn.Module):
             hidden_states, residual = layer(positions, hidden_states, residual)
         hidden_states, _ = self.norm(hidden_states, residual)
         return hidden_states
-
-
-def _require_tp1(parallel_config):
-    if parallel_config.tensor_parallel_size != 1:
-        raise ValueError("FP4 block8 currently requires TP1; use native DP/EP or PP")
 
 
 def _require_supported_gpu() -> None:
@@ -281,14 +407,43 @@ class Bienenelfe1_1ForCausalLM(Bienenelfe1ForCausalLM):  # noqa: N801
     def load_weights(self, weights):
         # Borrowed keys are normalized by their owner, so neither case needs a
         # local parameter. Leave every other key to the native strict loader.
-        unused_norms = {
-            f"{name}.k_norm.weight"
+        sparse = {
+            name: module
             for name, module in cast(nn.Module, self).named_modules()
-            if isinstance(module, NativeSparseAttention) and module.share_kv
+            if isinstance(module, NativeSparseAttention)
         }
-        return super().load_weights(
-            (name, value) for name, value in weights if name not in unused_norms
-        )
+        unused_norms = {
+            f"{name}.k_norm.weight" for name, module in sparse.items() if module.share_kv
+        }
+        # With tensor parallelism, every rank also loads the routing rows of
+        # the checkpoint's query and key projections.
+        routes = {
+            f"{name}.{kind}_proj.weight": (module.route_proj, kind)
+            for name, module in sparse.items()
+            if module.route_proj is not None
+            for kind in ("q", "k")
+        }
+
+        def checkpoint():
+            for name, value in weights:
+                if name in routes:
+                    projection, kind = routes[name]
+                    projection.load(kind, value)
+                if name not in unused_norms:
+                    yield name, value
+
+        loaded = super().load_weights(checkpoint())
+        for name, module in sparse.items():
+            projection = module.route_proj
+            if projection is None:
+                continue
+            expected = {"q", "k"} if projection.key_rows else {"q"}
+            if projection.loaded != expected:
+                raise ValueError(
+                    f"The checkpoint lacks the query or key projection of {name}"
+                )
+            loaded.add(f"{name}.route_proj.weight")
+        return loaded
 
     def __init__(self, *, vllm_config, prefix=""):
         _require_supported_gpu()
@@ -304,7 +459,12 @@ class Bienenelfe1_1ForCausalLM(Bienenelfe1ForCausalLM):  # noqa: N801
                 "Sparse routing does not yet support decode context parallelism"
             )
         sparse_layout = SparseCheckpointLayout.from_hf_config(hf_config)
-        _require_tp1(vllm_config.parallel_config)
+        # Raises unless the kernels serve the heads of a tensor-parallel rank.
+        TPHeads.split(
+            hf_config.num_attention_heads,
+            hf_config.num_key_value_heads,
+            vllm_config.parallel_config.tensor_parallel_size,
+        )
         indexers = sparse_layout.index_layers
         sparse_layers = set(sparse_layout.sparse_layers)
         if (
@@ -423,7 +583,7 @@ class Bienenelfe1_1ForCausalLM(Bienenelfe1ForCausalLM):  # noqa: N801
             "device": vllm_config.device_config.device,
         }
         self._decoder_inputs = (
-            torch.empty(rows, first.q_size, **options),
+            torch.empty(rows, first.query_size, **options),
             torch.empty(rows, hidden_size, **options),
         )
 

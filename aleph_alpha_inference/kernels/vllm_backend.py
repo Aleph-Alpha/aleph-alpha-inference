@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""Native vLLM paging for full-head FP4 routing and NVFP4 Bienenelfe KV storage."""
+"""Native vLLM paging for full-head FP4 routing and NVFP4 Bienenelfe KV storage.
+
+Tensor parallelism: a rank attends with its own query and KV heads, and every
+rank routes alike, with the query heads and the keys of the model's KV head 0
+(see `TPHeads`).
+"""
 
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
@@ -29,23 +34,98 @@ from aleph_alpha_inference.kernels.summary_cache import SummaryCache
 PAGE_ALIGNMENT = 512
 
 
-def record_fields(cache_type, page):
-    """(start, width) of each `cache_type` constructor tensor within one page.
+# Query heads per KV head. The routing heads are those of the model's KV
+# head 0.
+GROUP_HEADS = 12
+
+
+@dataclass(frozen=True)
+class TPHeads:
+    """Heads of a sparse attention layer on one tensor-parallel rank.
+
+    Without tensor parallelism a layer passes its queries [48 heads], keys and
+    values [4 heads] as they are; the routing heads are the first twelve
+    query heads and the first KV head.
+
+    With tensor parallelism a rank attends with its own `q` query heads over
+    its own `kv` KV heads, but the routing heads belong to the first rank
+    only. Every rank therefore passes them after its own heads: queries are
+    [q + 12 heads], keys [kv + 1 heads]. Values are padded to the keys' shape;
+    their last head is not read. The shapes are the same on every rank, as
+    vLLM requires of the KV cache specs.
+
+    Attributes:
+        q: Query heads the rank attends with.
+        kv: KV heads the rank stores.
+        route_q: Index of the first routing query head in the queries passed.
+        route_k: Index of the routing key head in the keys passed.
+    """
+
+    q: int
+    kv: int
+    route_q: int
+    route_k: int
+
+    @classmethod
+    def split(cls, total_q, total_kv, tp_size):
+        """The heads of a model with `total_q` query and `total_kv` KV heads
+        on a rank of `tp_size`.
+
+        Raises:
+            ValueError: If the kernels do not serve the heads of a rank: they
+                attend with twelve query heads per KV head and store 2 or 4
+                KV heads.
+        """
+        if total_q != GROUP_HEADS * total_kv or total_kv % tp_size:
+            raise ValueError(
+                f"Bienenelfe sparse serving cannot split {total_q} query and "
+                f"{total_kv} KV heads over tensor parallel size {tp_size}"
+            )
+        kv = total_kv // tp_size
+        if kv not in (2, 4):
+            raise ValueError(
+                "Bienenelfe sparse serving stores 2 or 4 KV heads per rank; "
+                f"{total_kv} KV heads at tensor parallel size {tp_size} leave {kv}"
+            )
+        return cls.of_rank(GROUP_HEADS * kv, kv, tensor_parallel=tp_size > 1)
+
+    @classmethod
+    def of_rank(cls, q, kv, *, tensor_parallel):
+        """The heads of a rank that attends with `q` query heads over `kv` KV
+        heads, with or without tensor parallelism."""
+        if tensor_parallel:
+            return cls(q, kv, q, kv)
+        return cls(q, kv, 0, 0)
+
+    @property
+    def passed_q(self):
+        """Query heads in the queries passed to the layer's attention."""
+        return max(self.q, self.route_q + GROUP_HEADS)
+
+    @property
+    def passed_kv(self):
+        """KV heads in the keys and values passed to the layer's attention."""
+        return max(self.kv, self.route_k + 1)
+
+
+def record_fields(cache_type, page, heads=4):
+    """(start, width) of each `cache_type` constructor tensor within one page
+    of `heads` KV heads.
 
     A KV owner's page is one record: K/V, routing keys, block-mean summaries
     and the partial sum. Each field starts on a 512-byte
     boundary, so every field of every page is aligned when the block stride is.
     """
     fields, start = [], 0
-    for width in cache_type.page_bytes(page):
+    for width in cache_type.page_bytes(page, heads):
         fields.append((start, width))
         start += round_up(width, PAGE_ALIGNMENT)
     return fields
 
 
-def record_bytes(cache_type, page):
+def record_bytes(cache_type, page, heads=4):
     """Bytes of one page record of `cache_type` (see `record_fields`)."""
-    start, width = record_fields(cache_type, page)[-1]
+    start, width = record_fields(cache_type, page, heads)[-1]
     return start + round_up(width, PAGE_ALIGNMENT)
 
 
@@ -155,6 +235,9 @@ class Block8Backend(FlashAttentionBackend):
     KV page."""
 
     cache_type = SummaryCache
+    # KV heads a page stores: those of one tensor-parallel rank. Without
+    # tensor parallelism the spec's KV heads; see `serving_backend`.
+    kv_heads: int | None = None
 
     @staticmethod
     def get_name():
@@ -187,7 +270,9 @@ class Block8Backend(FlashAttentionBackend):
         # pattern and pack SWA layers in fours: a 512 KiB block stride for the
         # owners' 330 KiB of pages, a third of every long-context block unused.
         # With one page size per owner, SWA layers pack in pairs below it.
-        page = record_bytes(cls.cache_type, spec.block_size)
+        page = record_bytes(
+            cls.cache_type, spec.block_size, cls.kv_heads or spec.num_kv_heads
+        )
         if page % spec.block_size:
             raise ValueError(f"{cls.cache_type.__name__} pages hold whole tokens")
         return replace(
@@ -201,23 +286,39 @@ class Block8Backend(FlashAttentionBackend):
         )
 
 
-def serving_backend(index_compression):
+class Block8TP2Backend(Block8Backend):
+    """`Block8Backend` whose pages store the two KV heads of a rank at TP 2.
+
+    The keys a layer passes hold the routing key head besides the rank's own
+    (see `TPHeads`), so the spec's KV heads are not those of a page.
+    """
+
+    kv_heads = 2
+
+
+def serving_backend(index_compression, kv_heads=4):
     """The attention backend class that serves sparse layers.
 
     Args:
         index_compression: Tokens per routing summary block, from the
             sparse layout of the HF config.
+        kv_heads: KV heads of one tensor-parallel rank, which a page stores.
 
     Raises:
         ValueError: Unless `index_compression` is 16 (mean16 routing), the
-            only policy the plugin serves.
+            only policy the plugin serves, and `kv_heads` is 2 or 4.
     """
     if index_compression != 16:
         raise ValueError(
             "Bienenelfe sparse serving supports only mean16 routing "
             f"(index_compression=16); got {index_compression}"
         )
-    return Block8Backend
+    backends = {4: Block8Backend, 2: Block8TP2Backend}
+    if kv_heads not in backends:
+        raise ValueError(
+            f"Bienenelfe sparse serving stores 2 or 4 KV heads per rank; got {kv_heads}"
+        )
+    return backends[kv_heads]
 
 
 class Block8Impl(AttentionImpl):
@@ -244,9 +345,23 @@ class Block8Impl(AttentionImpl):
         kv_sharing_target_layer_name=None,
         **kwargs,
     ):
-        if (num_heads, num_kv_heads, head_size) != (48, 4, 128):
+        config = get_current_vllm_config()
+        hf_config = config.model_config.hf_text_config
+        # Raises unless the kernels serve a rank's heads.
+        self.heads = TPHeads.split(
+            hf_config.num_attention_heads,
+            hf_config.num_key_value_heads,
+            config.parallel_config.tensor_parallel_size,
+        )
+        if (num_heads, num_kv_heads, head_size) != (
+            self.heads.passed_q,
+            self.heads.passed_kv,
+            128,
+        ):
             raise ValueError(
-                "Block8 serving currently requires local Q48/KV4/D128 (TP1)"
+                f"Block8 serving of this rank requires Q{self.heads.passed_q}/"
+                f"KV{self.heads.passed_kv}/D128 layers, got Q{num_heads}/"
+                f"KV{num_kv_heads}/D{head_size}"
             )
         if alibi_slopes is not None or sliding_window is not None or logits_soft_cap:
             raise ValueError(
@@ -266,10 +381,7 @@ class Block8Impl(AttentionImpl):
         self._cache = None
         self._decode_runtimes = OrderedDict()
         self._prefill_runtimes = OrderedDict()
-        config = get_current_vllm_config()
-        layout = SparseCheckpointLayout.from_hf_config(
-            config.model_config.hf_text_config
-        )
+        layout = SparseCheckpointLayout.from_hf_config(hf_config)
         # Tokens each row selects, and tokens of the pool it selects them from.
         self._topk = layout.index_topk
         self._pool_tokens = layout.index_pool_size
@@ -308,15 +420,17 @@ class Block8Impl(AttentionImpl):
             ):
                 raise ValueError(f"Block8 pages must be {PAGE_ALIGNMENT}-byte aligned")
             page = kv_cache.size(2)
+            heads = self.heads.kv
             record = kv_cache.view(kv_cache.size(0), -1)
-            if record.size(1) < record_bytes(SummaryCache, page):
+            if record.size(1) < record_bytes(SummaryCache, page, heads):
                 raise ValueError("Block8 pages must hold every cache field")
             self._cache = SummaryCache(
                 *(
                     record[:, start : start + width]
-                    for start, width in record_fields(SummaryCache, page)
+                    for start, width in record_fields(SummaryCache, page, heads)
                 ),
                 page=page,
+                heads=heads,
             )
         return self._cache
 
@@ -324,7 +438,13 @@ class Block8Impl(AttentionImpl):
         """Append the step's keys and values to the layer's cache."""
         cache = self._cache_view(layer.layer_name)
         count = slot_mapping.numel()
-        cache.append(key[:count], value[:count], slot_mapping)
+        heads = self.heads
+        cache.append(
+            key[:count, : heads.kv],
+            value[:count, : heads.kv],
+            slot_mapping,
+            route_k=key[:count, heads.route_k],
+        )
 
     def _compressed_routing_workspace(self, device, decode):
         """The routing scratch of the current workspace lane and, for an
@@ -374,11 +494,11 @@ class Block8Impl(AttentionImpl):
         nvfp4_native()
         if self._allow_prefill_staging:
             # Union-tile prefill attends over the staged BF16 context.
-            workspace(device)
+            workspace(device, self.heads.kv)
             from aleph_alpha_inference.kernels.union_attention import warm_up
 
             if torch.device(device).type == "cuda":
-                warm_up(torch.device(device))
+                warm_up(torch.device(device), self.heads.kv)
 
     def _compressed_decode_workspace(self):
         """The decode attention scratch of the current workspace lane."""
@@ -388,13 +508,19 @@ class Block8Impl(AttentionImpl):
         return current_workspace_manager().get_simultaneous(
             *(
                 (shape, torch.float32)
-                for shape in workspace_shapes(self._max_decode_rows, splits)
+                for shape in workspace_shapes(
+                    self._max_decode_rows, splits, self.heads.kv
+                )
             )
         )
 
-    def _forward_compressed(self, q_TNH, cache, metadata, role, pool, output):
+    def _forward_compressed(
+        self, q_TNH, cache, metadata, role, pool, output, route_q_TNH=None
+    ):
         """Run the layer on the runtime of this step's size, creating it on
-        first use."""
+        first use. `q_TNH` and `output` hold the rank's own heads,
+        `route_q_TNH` the routing heads; these default to the first twelve
+        heads of `q_TNH`."""
         from aleph_alpha_inference.kernels.serving_compressed import (
             ServingCompressedLayer,
         )
@@ -447,6 +573,7 @@ class Block8Impl(AttentionImpl):
             bounds=metadata.row_bounds,
             query_starts=metadata.query_starts,
             min_context=metadata.min_context,
+            route_q=route_q_TNH,
         )
         if role == "source":
             self.routing_pool = runtime.pool
@@ -476,7 +603,14 @@ class Block8Impl(AttentionImpl):
             raise ValueError("Block8 attention produces BF16 output")
         cache = self._cache_view(owner)
         count = metadata.num_actual_tokens
-        q_TNH = query[:count, None]
+        heads = self.heads
+        # The rank's own heads attend; the routing heads select the keys. The
+        # output's heads past the rank's own stay unwritten (see `TPHeads`).
+        q_TNH = query[:count, None, : heads.q]
+        route_q_TNH = query[:count, None, heads.route_q : heads.route_q + GROUP_HEADS]
         role = "source" if self.sparse_role == "indexer" else "reindex"
         pool = None if role == "source" else self.source_attention.impl.routing_pool
-        return self._forward_compressed(q_TNH, cache, metadata, role, pool, output)
+        self._forward_compressed(
+            q_TNH, cache, metadata, role, pool, output[:, : heads.q], route_q_TNH
+        )
+        return output

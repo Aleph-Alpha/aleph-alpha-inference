@@ -82,7 +82,7 @@ def test_cache_view_rejects_unaligned_pages(monkeypatch, offset, stride):
         ),
         scheduler_config=SimpleNamespace(max_num_seqs=1, max_num_batched_tokens=1),
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=None),
-        parallel_config=SimpleNamespace(use_ubatching=False),
+        parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
     )
     monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
     impl = backend.Block8Impl(48, 128, 128**-0.5, num_kv_heads=4)
@@ -171,3 +171,193 @@ def test_min_row_context_is_zero_when_unknown():
     assert min_row_context(query_start_loc, None) == 0
     empty = torch.tensor([0, 0], dtype=torch.int32)
     assert min_row_context(empty, torch.tensor([0], dtype=torch.int32)) == 0
+
+
+def test_tensor_parallel_heads():
+    from aleph_alpha_inference.kernels.vllm_backend import TPHeads
+
+    # Without tensor parallelism the routing heads are the first ones passed.
+    heads = TPHeads.split(48, 4, 1)
+    assert (heads.q, heads.kv, heads.route_q, heads.route_k) == (48, 4, 0, 0)
+    assert (heads.passed_q, heads.passed_kv) == (48, 4)
+    # A rank at TP 2 passes them after its own heads.
+    heads = TPHeads.split(48, 4, 2)
+    assert (heads.q, heads.kv, heads.route_q, heads.route_k) == (24, 2, 24, 2)
+    assert (heads.passed_q, heads.passed_kv) == (36, 3)
+
+
+@pytest.mark.parametrize(
+    "total_q,total_kv,tp_size,message",
+    [
+        (48, 4, 3, "cannot split"),
+        (48, 4, 4, "2 or 4 KV heads per rank"),
+        (48, 4, 8, "cannot split"),
+        (32, 4, 1, "cannot split"),
+    ],
+)
+def test_unserved_tensor_parallel_heads_are_rejected(
+    total_q, total_kv, tp_size, message
+):
+    from aleph_alpha_inference.kernels.vllm_backend import TPHeads
+
+    with pytest.raises(ValueError, match=message):
+        TPHeads.split(total_q, total_kv, tp_size)
+
+
+def test_tp2_pages_store_two_heads_and_the_routing_fields():
+    from aleph_alpha_inference.kernels.vllm_backend import (
+        Block8TP2Backend,
+        record_bytes,
+    )
+
+    assert serving_backend(16, 2) is Block8TP2Backend
+    with pytest.raises(ValueError, match="2 or 4 KV heads per rank"):
+        serving_backend(16, 1)
+    # Half the K/V bytes of a four-head page; the routing keys, summaries and
+    # partial sum of KV head 0 are stored on every rank.
+    assert SummaryCache.page_bytes(128, 2) == (36864, 9216, 576, 512)
+    assert SummaryCache.page_bytes(128) == (73728, 9216, 576, 512)
+    # The keys a rank passes hold the routing head besides its own two.
+    spec = Block8TP2Backend.customize_spec(
+        FullAttentionSpec(
+            block_size=128, num_kv_heads=3, head_size=128, dtype=torch.bfloat16
+        )
+    )
+    assert spec.state_content_bytes * 128 == record_bytes(SummaryCache, 128, 2)
+    assert spec.page_size_bytes == 36864 + 9216 + 1024 + 512
+
+
+def test_impl_requires_the_heads_a_rank_passes(monkeypatch):
+    import aleph_alpha_inference.kernels.vllm_backend as backend
+
+    def config(tp_size):
+        return SimpleNamespace(
+            model_config=SimpleNamespace(
+                max_model_len=32768,
+                hf_text_config=sparse_hf_config(index_compression=16, index_topk=2048),
+            ),
+            scheduler_config=SimpleNamespace(max_num_seqs=1, max_num_batched_tokens=1),
+            compilation_config=SimpleNamespace(max_cudagraph_capture_size=None),
+            parallel_config=SimpleNamespace(
+                use_ubatching=False, tensor_parallel_size=tp_size
+            ),
+        )
+
+    monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config(2))
+    impl = backend.Block8Impl(36, 128, 128**-0.5, num_kv_heads=3)
+    assert (impl.heads.q, impl.heads.kv) == (24, 2)
+    with pytest.raises(ValueError, match="requires Q36/KV3/D128"):
+        backend.Block8Impl(48, 128, 128**-0.5, num_kv_heads=4)
+    monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config(1))
+    with pytest.raises(ValueError, match="requires Q48/KV4/D128"):
+        backend.Block8Impl(36, 128, 128**-0.5, num_kv_heads=3)
+
+
+def _impl(monkeypatch, tp_size):
+    """The implementation of a sparse layer on a rank of `tp_size`."""
+    import aleph_alpha_inference.kernels.vllm_backend as backend
+
+    config = SimpleNamespace(
+        model_config=SimpleNamespace(
+            max_model_len=266240,
+            hf_text_config=sparse_hf_config(index_compression=16, index_topk=2048),
+        ),
+        scheduler_config=SimpleNamespace(max_num_seqs=8, max_num_batched_tokens=8192),
+        compilation_config=SimpleNamespace(max_cudagraph_capture_size=8),
+        parallel_config=SimpleNamespace(
+            use_ubatching=False, tensor_parallel_size=tp_size
+        ),
+    )
+    monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
+    monkeypatch.setattr(backend, "_workspace_owner", lambda: (0, 0))
+    monkeypatch.setattr(backend, "current_workspace_manager", lambda: None)
+    heads = backend.TPHeads.split(48, 4, tp_size)
+    impl = backend.Block8Impl(
+        heads.passed_q, 128, 128**-0.5, num_kv_heads=heads.passed_kv
+    )
+    impl.sparse_role = "indexer"
+    return impl
+
+
+def _numbered_heads(rows, heads):
+    """[rows, heads, 128] whose values name their row and head."""
+    row = torch.arange(rows, dtype=torch.float32)[:, None, None]
+    head = torch.arange(heads, dtype=torch.float32)[None, :, None]
+    return (1000 * row + head).expand(rows, heads, 128).contiguous()
+
+
+# Per tensor parallel size: the heads a rank passes, its own heads and where
+# the routing heads start.
+@pytest.mark.parametrize(
+    "tp_size,passed_q,own_q,route_q", [(1, 48, 48, 0), (2, 36, 24, 24)]
+)
+def test_forward_attends_own_heads_and_routes_with_the_routing_heads(
+    monkeypatch, tp_size, passed_q, own_q, route_q
+):
+    import aleph_alpha_inference.kernels.vllm_backend as backend
+    from aleph_alpha_inference.kernels.serving_compressed import ServingCompressedLayer
+
+    impl = _impl(monkeypatch, tp_size)
+    cache = SimpleNamespace(storage=torch.empty(1), heads=impl.heads.kv)
+    monkeypatch.setattr(impl, "_cache_view", lambda owner: cache)
+    monkeypatch.setattr(impl, "_compressed_decode_workspace", lambda: None)
+    # Fewer tokens than rows: the step's buffers may be padded.
+    rows, count = 5, 3
+    metadata = SimpleNamespace(
+        num_actual_tokens=count,
+        max_seq_len=266240,
+        max_query_len=1,
+        query_start_loc=None,
+        seq_lens=None,
+        block_table=torch.empty(count, 2080, dtype=torch.int32),
+        row_bounds=[],
+        query_starts=(),
+        min_context=0,
+    )
+    monkeypatch.setattr(backend, "get_attention_context", lambda owner: (metadata,))
+    calls = []
+
+    def run(self, q, *args, out, route_q, **kwargs):
+        calls.append((q, route_q))
+        out.fill_(1.0)
+
+    monkeypatch.setattr(ServingCompressedLayer, "run", run)
+    query = _numbered_heads(rows, passed_q)
+    output = torch.full((rows, passed_q, 128), float("nan"))
+    result = impl.forward(
+        SimpleNamespace(layer_name="layer"), query, None, None, None, None, output
+    )
+    assert result is output
+    ((q, routing),) = calls
+    assert torch.equal(q, query[:count, None, :own_q])
+    assert torch.equal(routing, query[:count, None, route_q : route_q + 12])
+    # The layer writes the output of the rank's own heads of the step's tokens.
+    assert bool((output[:count, :own_q] == 1.0).all())
+    assert bool(output[count:].isnan().all())
+    assert bool(output[:, own_q:].isnan().all())
+
+
+@pytest.mark.parametrize(
+    "tp_size,passed_kv,own_kv,route_k", [(1, 4, 4, 0), (2, 3, 2, 2)]
+)
+def test_cache_update_stores_own_heads_and_the_routing_key(
+    monkeypatch, tp_size, passed_kv, own_kv, route_k
+):
+    impl = _impl(monkeypatch, tp_size)
+    appended = []
+    cache = SimpleNamespace(
+        append=lambda k, v, slots, route_k: appended.append((k, v, slots, route_k))
+    )
+    monkeypatch.setattr(impl, "_cache_view", lambda owner: cache)
+    rows, count = 5, 3
+    key = _numbered_heads(rows, passed_kv)
+    value = -_numbered_heads(rows, passed_kv)
+    slots = torch.arange(count)
+    impl.do_kv_cache_update(
+        SimpleNamespace(layer_name="layer"), key, value, None, slots
+    )
+    ((k, v, got_slots, routing),) = appended
+    assert torch.equal(k, key[:count, :own_kv])
+    assert torch.equal(v, value[:count, :own_kv])
+    assert got_slots is slots
+    assert torch.equal(routing, key[:count, route_k])

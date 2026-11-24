@@ -2,11 +2,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
 // Sparse prefill attention that reads paged NVFP4 K/V directly.
 //
-// One CTA of four warps takes one query row; warp h computes KV group h: its
+// One CTA of H warps takes one query row, H being the KV heads of this
+// tensor-parallel rank (4, or 2 at TP 2); warp h computes KV group h: its
 // twelve query heads (M=16 rows of mma.sync m16n8k16) against the row's
 // selected keys, which all groups share. Per 32-key block the CTA gathers each
-// selected token's 256-byte K and V rows (all four groups) and their scales
-// once into a cp.async ring.
+// selected token's K and V rows (64 bytes per group, all groups) and their
+// scales once into a cp.async ring.
 //
 // Measured on B200 (32k queries x 2,184 keys): 64-key blocks lose (their
 // 36 KB stages allow 2 CTAs per SM, not 3), and so does a dedicated producer
@@ -166,32 +167,41 @@ __device__ __forceinline__ uint32_t lds8(uint32_t a) {
   return v;
 }
 
-// Stage of kBlock keys: K rows of all four KV groups (256 B each), V rows, then
-// 32 bytes of K and of V scales per key. Swizzles depend on row % 8 only, so
-// both the copies (16 lanes per 256-byte row) and the fragment reads below
-// are free of bank conflicts.
+// Stage of kBlock keys: K rows of all H KV groups (64 H bytes each), V rows,
+// then 8 H bytes of K and of V scales per key. Swizzles depend on row % 8
+// only. With four groups both the copies (16 lanes per 256-byte row) and the
+// fragment reads below are free of bank conflicts.
+template <int H>
 struct Stage {
-  static constexpr int kV = kBlock * 256;
-  static constexpr int kKS = 2 * kBlock * 256;
-  static constexpr int kVS = kKS + kBlock * 32;
-  static constexpr int kBytes = kVS + kBlock * 32;
+  static_assert(H == 2 || H == 4, "a key's scales are copied in 16-byte units");
+  // Bytes of a K or V row, its 16-byte chunks and the 16-byte units of a
+  // key's K or V scales.
+  static constexpr int kRow = 64 * H;
+  static constexpr int kChunks = 4 * H;
+  static constexpr int kScaleUnits = H / 2;
+  static constexpr int kV = kBlock * kRow;
+  static constexpr int kKS = 2 * kBlock * kRow;
+  static constexpr int kVS = kKS + kBlock * 8 * H;
+  static constexpr int kBytes = kVS + kBlock * 8 * H;
   // Rows 2m and 2m + 1 (read together) sit in opposite bank halves.
   static __device__ __forceinline__ uint32_t k(int r, int q) {
-    return 256 * r + 16 * (q ^ ((r & 1) << 2));
+    return kRow * r + 16 * (q ^ ((r & 1) << 2));
   }
   // Rows 2t (t = 0..3, read together) take distinct 32-byte bank quarters.
   static __device__ __forceinline__ uint32_t v(int r, int q) {
-    return kV + 256 * r + 16 * (q ^ (((r >> 1) & 3) << 1));
+    return kV + kRow * r + 16 * (q ^ (((r >> 1) & 3) << 1));
   }
-  // Rows r and r + 4 swap 16-byte halves.
+  // With four groups, rows r and r + 4 swap 16-byte halves.
   static __device__ __forceinline__ uint32_t scale(int r, int byte) {
-    return 32 * r + (byte ^ (((r >> 2) & 1) << 4));
+    return H == 4 ? 32 * r + (byte ^ (((r >> 2) & 1) << 4)) : 16 * r + byte;
   }
 };
 
-// One CTA of four warps per query row; warp h computes KV group h. At least
+// One CTA of H warps per query row; warp h computes KV group h. At least
 // three CTAs fit on an SM.
-__global__ void __launch_bounds__(128, 3) nvfp4_attention_kernel(const Params p) {
+template <int H>
+__global__ void __launch_bounds__(32 * H, 3) nvfp4_attention_kernel(const Params p) {
+  using Stage = ::Stage<H>;
   extern __shared__ __align__(128) uint8_t smem[];
   const int warp = threadIdx.x >> 5;
   const int lane = threadIdx.x & 31;
@@ -215,42 +225,45 @@ __global__ void __launch_bounds__(128, 3) nvfp4_attention_kernel(const Params p)
     return __ldg(table + (key >> 7)) * kPage + (key & (kPage - 1));
   };
   // Caches exceed 64 GiB. Lanes share K/V row addresses as 32-bit counts of
-  // 256-byte rows (page strides are multiples of 256), which covers 1 TiB.
-  // Scale addresses use the 64-bit page base.
+  // rows (page strides are multiples of the row size), which covers 1 TiB of
+  // 256-byte rows. Scale addresses use the 64-bit page base.
   const uint32_t page16 = static_cast<uint32_t>(p.page_stride / 16);
-  const uint32_t page256 = static_cast<uint32_t>(p.page_stride / 256);
+  const uint32_t page_rows = static_cast<uint32_t>(p.page_stride / Stage::kRow);
   const uint4* cache16 = reinterpret_cast<const uint4*>(p.storage);
   auto page_base = [&](uint32_t slot) -> const uint4* {
     return cache16 + uint64_t(slot >> 7) * page16;
   };
   // Lane l of every warp resolved key l of the block (`slot`, -1 past `used`);
-  // 16 lanes copy each 256-byte row.
+  // one lane copies each 16-byte chunk of a row (16 lanes per 256-byte row).
   auto issue = [&](int block, int slot) {
     const uint32_t stage = ring + (block % kStages) * Stage::kBytes;
     const uint32_t mine =
         slot < 0 ? ~0u
-                 : (uint32_t(slot) >> 7) * page256 + (uint32_t(slot) & (kPage - 1));
-    const int q = lane & 15;
+                 : (uint32_t(slot) >> 7) * page_rows + (uint32_t(slot) & (kPage - 1));
+    const int q = lane % Stage::kChunks;
 #pragma unroll
     for (int j = 0; j < kBlock / 8; j++) {
-      const int r = 8 * j + 2 * warp + (lane >> 4);
+      // The H warps copy rows 8j .. 8j + 7.
+      const int r = 8 * j + (8 / H) * warp + lane / Stage::kChunks;
       const uint32_t shared = __shfl_sync(0xffffffffu, mine, r);
       const int bytes = shared != ~0u ? 16 : 0;
       const uint32_t x = shared != ~0u ? shared : 0u;
-      const uint4* k = cache16 + uint64_t(x) * 16 + q;
+      const uint4* k = cache16 + uint64_t(x) * Stage::kChunks + q;
       cp16(stage + Stage::k(r, q), k, bytes);
-      cp16(stage + Stage::v(r, q), k + kPage * 16, bytes);
+      cp16(stage + Stage::v(r, q), k + kPage * Stage::kChunks, bytes);
     }
-    // Scales: per key 2 x 16 bytes of K scales (threads 0-63) and of V scales.
-    const int r = (tid & 63) >> 1;
-    const int half = tid & 1;
-    const int is_v = tid >> 6;
+    // Scales: per key the 16-byte units of its K scales (the first half of
+    // the threads) and of its V scales.
+    const int unit = tid % Stage::kScaleUnits;
+    const int r = (tid / Stage::kScaleUnits) % kBlock;
+    const int is_v = tid / (kBlock * Stage::kScaleUnits);
     const uint32_t key = __shfl_sync(0xffffffffu, uint32_t(slot), r);
     const int bytes = int(key) >= 0 ? 16 : 0;
     const uint32_t kk = int(key) >= 0 ? key : 0u;
-    const uint4* src = page_base(kk) + kPage * 32 + (kk & (kPage - 1)) * 2 + half +
-                       is_v * kPage * 2;
-    cp16(stage + (is_v ? Stage::kVS : Stage::kKS) + Stage::scale(r, 16 * half), src, bytes);
+    const uint4* src = page_base(kk) + kPage * 2 * Stage::kChunks +
+                       (kk & (kPage - 1)) * Stage::kScaleUnits + unit +
+                       is_v * kPage * Stage::kScaleUnits;
+    cp16(stage + (is_v ? Stage::kVS : Stage::kKS) + Stage::scale(r, 16 * unit), src, bytes);
   };
 
   // Q fragments, scaled by 2^e into FP16 range. Thread (g, t) holds rows g and
@@ -482,25 +495,27 @@ __global__ void __launch_bounds__(128, 3) nvfp4_attention_kernel(const Params p)
   }
 }
 
+template <int H>
 void launch(const Params& p, cudaStream_t stream) {
-  constexpr int smem = kStages * Stage::kBytes + 4 * kQBytes;
+  constexpr int smem = kStages * Stage<H>::kBytes + H * kQBytes;
   // The attribute is per device; set it once for each.
   static bool configured[64] = {};
   int device = 0;
   C10_CUDA_CHECK(cudaGetDevice(&device));
   if (device >= 64 || !configured[device]) {
     C10_CUDA_CHECK(cudaFuncSetAttribute(
-        nvfp4_attention_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
+        nvfp4_attention_kernel<H>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
     if (device < 64) configured[device] = true;
   }
-  nvfp4_attention_kernel<<<p.rows, 128, smem, stream>>>(p);
+  nvfp4_attention_kernel<H><<<p.rows, 32 * H, smem, stream>>>(p);
 }
 
 }  // namespace
 
-// q, out: [rows, 48, 128] BF16 (any row stride); storage: [pages, bytes] uint8
-// NVFP4 pages of 128 tokens; table: [requests, pages] int32; requests, used:
-// [rows] int32; route: [rows, width] int32 logical key positions.
+// q, out: [rows, 12 H, 128] BF16 (any row stride) for H = 2 or 4 KV heads;
+// storage: [pages, bytes] uint8 NVFP4 pages of 128 tokens of H KV heads;
+// table: [requests, pages] int32; requests, used: [rows] int32; route:
+// [rows, width] int32 logical key positions.
 //
 // Pre-conditions that are not checked: the data of q, out and storage starts
 // at a 16-byte aligned address; route[row, :used[row]] holds positions whose
@@ -515,16 +530,20 @@ void nvfp4_attention(torch::Tensor q, torch::Tensor storage, torch::Tensor table
   TORCH_CHECK(route.scalar_type() == at::kInt && route.stride(1) == 1);
   TORCH_CHECK(requests.scalar_type() == at::kInt && requests.is_contiguous());
   TORCH_CHECK(used.scalar_type() == at::kInt && used.is_contiguous());
-  TORCH_CHECK(q.dim() == 3 && q.size(1) == 48 && q.size(2) == 128);
+  TORCH_CHECK(q.dim() == 3 && (q.size(1) == 24 || q.size(1) == 48) && q.size(2) == 128,
+              "nvfp4_attention requires 24 or 48 query heads of 128 dims");
+  const int heads = static_cast<int>(q.size(1)) / 12;
+  const int64_t row_bytes = 64 * heads;
   TORCH_CHECK(q.stride(2) == 1 && q.stride(1) == 128 && q.stride(0) % 8 == 0);
   TORCH_CHECK(out.sizes() == q.sizes() && out.stride(2) == 1 && out.stride(1) == 128);
   TORCH_CHECK(out.stride(0) % 8 == 0);
-  TORCH_CHECK(storage.stride(0) % 256 == 0 && storage.size(1) >= kPage * 576);
+  TORCH_CHECK(storage.stride(0) % row_bytes == 0 &&
+              storage.size(1) >= kPage * 144 * heads);
   // Slots (page * 128 + token), page strides in 16-byte units and counts of
-  // 256-byte rows are 32-bit; the largest row count marks a missing key.
+  // K/V rows are 32-bit; the largest row count marks a missing key.
   TORCH_CHECK(storage.size(0) <= (int64_t(1) << 24));
   TORCH_CHECK(storage.stride(0) / 16 < (int64_t(1) << 32));
-  TORCH_CHECK(storage.size(0) * storage.stride(0) / 256 < (int64_t(1) << 32) - 1);
+  TORCH_CHECK(storage.size(0) * storage.stride(0) / row_bytes < (int64_t(1) << 32) - 1);
   const int64_t rows = q.size(0);
   TORCH_CHECK(route.size(0) == rows && used.size(0) == rows && requests.size(0) == rows);
   if (rows == 0) return;
@@ -553,7 +572,11 @@ void nvfp4_attention(torch::Tensor q, torch::Tensor storage, torch::Tensor table
   p.width = static_cast<int>(route.size(1));
   p.scale_log2 = static_cast<float>(softmax_scale * 1.4426950408889634);
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-  launch(p, stream);
+  if (heads == 4) {
+    launch<4>(p, stream);
+  } else {
+    launch<2>(p, stream);
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

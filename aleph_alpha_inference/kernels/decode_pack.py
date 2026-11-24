@@ -76,12 +76,20 @@ _COMPILED = Executables("decode_pack")
 
 
 class DecodeQueryPack:
-    """Pack BF16 queries into NVFP4 routing queries with one FP8 scale per
-    16-value block."""
+    """Pack the routing heads of BF16 queries into NVFP4 routing queries with
+    one FP8 scale per 16-value block.
+
+    `q` is [rows, heads, 128] or [rows, 1, heads, 128] with any row stride;
+    its first 12 heads are packed: the query heads of the model's KV head 0.
+    """
 
     def __call__(self, q, packed, scales):
+        if q.ndim == 4:
+            q = q[:, 0]
+        if q.shape[1] < 12 or q.stride(1) != 128 or q.stride(2) != 1:
+            raise ValueError("Routing queries require 12 contiguous heads of 128 dims")
         tensors = [
-            q.view(q.shape[0], 48, 128),
+            q,
             packed.view(torch.uint8),
             scales.view(torch.float8_e4m3fn),
         ]

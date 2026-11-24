@@ -369,11 +369,13 @@ class ServingCompressedLayer:
         pool=None,
         attention_workspace=None,
         min_context=0,
+        route_q=None,
     ):
         """Route every query row and attend over its selected tokens.
 
         Args:
-            q: Queries, [rows, 1, 48, 128] BF16.
+            q: Queries, [rows, 1, heads, 128] BF16, with twelve heads per KV
+                head of the cache.
             cu: First query row of each request and one end entry, int32
                 (vLLM's `query_start_loc`).
             ends: Context length of each request after this step, int32.
@@ -392,12 +394,22 @@ class ServingCompressedLayer:
             min_context: A lower bound on the context length of every query
                 row, or 0 if unknown. Prefill skips scoring work that no row
                 of at least this context needs.
+            route_q: The queries that score keys, [rows, 1, 12, 128] BF16:
+                the query heads of the model's KV head 0. Defaults to the
+                first twelve heads of `q`, which are those heads without
+                tensor parallelism.
 
         Returns:
             `out`.
         """
         self.select(
-            q, cu, ends, role=role, bounds=bounds, pool=pool, min_context=min_context
+            q if route_q is None else route_q,
+            cu,
+            ends,
+            role=role,
+            bounds=bounds,
+            pool=pool,
+            min_context=min_context,
         )
         if self.decode:
             self.attention(
@@ -415,8 +427,8 @@ class ServingCompressedLayer:
 
     def select(self, q, cu, ends, *, role, bounds, pool=None, min_context=0):
         """Write each row's selected tokens to `route` and `used`, without
-        attending. A source layer also writes its pool. See `run` for the
-        arguments."""
+        attending. A source layer also writes its pool. The first twelve
+        heads of `q` score the keys. See `run` for the other arguments."""
         if not bounds:
             row_bounds(cu, ends, self.requests, self.hi)
             bounds.extend((self.requests, self.hi))

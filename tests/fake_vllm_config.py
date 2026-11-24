@@ -17,6 +17,7 @@ def fake_vllm_config(
     max_num_batched_tokens: int | None = None,
     max_cudagraph_capture_size: int | None = None,
     use_ubatching: bool = False,
+    tensor_parallel_size: int = 1,
     **sections: SimpleNamespace,
 ) -> SimpleNamespace:
     """The parts of a `VllmConfig` that the sparse serving code reads.
@@ -36,6 +37,7 @@ def fake_vllm_config(
             `compilation_config`. vLLM's default is `None`.
         use_ubatching: Whether `parallel_config` splits a step into
             overlapping micro-batches.
+        tensor_parallel_size: Tensor parallel size in `parallel_config`.
         **sections: Further config sections by their `VllmConfig` name, e.g.
             `cache_config`.
 
@@ -59,6 +61,8 @@ def fake_vllm_config(
         compilation_config=SimpleNamespace(
             max_cudagraph_capture_size=max_cudagraph_capture_size
         ),
-        parallel_config=SimpleNamespace(use_ubatching=use_ubatching),
+        parallel_config=SimpleNamespace(
+            use_ubatching=use_ubatching, tensor_parallel_size=tensor_parallel_size
+        ),
         **sections,
     )

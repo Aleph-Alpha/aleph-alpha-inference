@@ -44,7 +44,7 @@ def _impls(monkeypatch, compression, cache):
             ),
         ),
         scheduler_config=SimpleNamespace(max_num_seqs=8, max_num_batched_tokens=8192),
-        parallel_config=SimpleNamespace(use_ubatching=False),
+        parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=8),
     )
     monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
