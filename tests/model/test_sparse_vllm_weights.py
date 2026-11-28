@@ -11,13 +11,13 @@ from aleph_alpha_inference.model import vllm_model
 from tensor_asserts import assert_equal
 
 
-@pytest.mark.parametrize("capability", [(10, 0), (10, 3), (9, 0)])
+@pytest.mark.parametrize("capability", [(10, 0), (10, 3), (9, 0), (12, 0)])
 def test_supported_gpus_serve(monkeypatch, capability):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: capability)
     vllm_model._require_supported_gpu()
 
 
-@pytest.mark.parametrize("capability", [(8, 0), (8, 9), (12, 0)])
+@pytest.mark.parametrize("capability", [(8, 0), (8, 9), (12, 1)])
 def test_other_gpus_are_rejected(monkeypatch, capability):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: capability)
     with pytest.raises(ValueError, match="requires an SM100 GPU"):

@@ -253,15 +253,17 @@ def _require_tp1(parallel_config):
 
 
 def _require_supported_gpu() -> None:
-    """Reject a GPU the sparse kernels are not built for: SM100 (e.g. B200)
-    and SM90 (H100) serve. Reads the current CUDA device's compute capability.
+    """Reject a GPU the sparse kernels are not built for: SM100 (e.g. B200),
+    SM90 (H100) and SM120 (e.g. RTX PRO 6000 Blackwell) serve. Reads the
+    current CUDA device's compute capability.
     """
     # Other GPUs would fail later with an opaque CUDA error.
     major, minor = torch.cuda.get_device_capability()
-    if major != 10 and (major, minor) != (9, 0):
+    if major != 10 and (major, minor) not in ((9, 0), (12, 0)):
         raise ValueError(
             "Kolibri sparse serving requires an SM100 GPU (compute capability "
-            f"10.x, e.g. B200) or SM90 (H100); got {major}.{minor}"
+            f"10.x, e.g. B200), SM90 (H100) or SM120 (12.0, e.g. RTX PRO 6000 "
+            f"Blackwell); got {major}.{minor}"
         )
 
 
