@@ -5,6 +5,7 @@
 from vllm.config import VllmConfig
 from vllm.logger import init_logger
 from vllm.model_executor.models.config import VerifyAndUpdateConfig
+from vllm.platforms import current_platform
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
 from aleph_alpha_inference.kernels.serving_options import sparse_serving_options
@@ -31,16 +32,22 @@ class Kolibri1SparseConfig(VerifyAndUpdateConfig):
             cache.user_specified_block_size = True
         if cache.block_size != 128:
             raise ValueError("Kolibri NVFP4 serving requires block_size=128")
+        # FA4's SM120 kernel has no paged KV, so on SM120 the layers on vLLM's
+        # FLASH_ATTN backend (SWA, and any dense layers) run FA2.
+        sm120 = _device_capability() == (12, 0)
+        flash_attn_version = 2 if sm120 else 4
         if attention.backend is None:
             attention.backend = AttentionBackendEnum.FLASH_ATTN
         if attention.flash_attn_version is None:
-            attention.flash_attn_version = 4
+            attention.flash_attn_version = flash_attn_version
         if (
             attention.backend != AttentionBackendEnum.FLASH_ATTN
-            or attention.flash_attn_version != 4
+            or attention.flash_attn_version != flash_attn_version
         ):
             raise ValueError(
-                "Kolibri sparse serving requires FLASH_ATTN with flash_attn_version=4"
+                "Kolibri sparse serving requires FLASH_ATTN with "
+                f"flash_attn_version={flash_attn_version}"
+                + (" on SM120" if sm120 else "")
             )
 
         # A prefix hit still recomputes the bounded-replay window (20,480 tokens
@@ -50,8 +57,20 @@ class Kolibri1SparseConfig(VerifyAndUpdateConfig):
         if not sparse_serving_options(config).prefix_caching:
             cache.enable_prefix_caching = False
 
+        # Replay prefills attend the SWA cache through FA4's paged KV. vLLM
+        # turns bounded replay on by default, so SM120 turns it off.
+        if sm120 and cache.swa_bounded_replay:
+            logger.info("Kolibri on SM120 serves without SWA bounded replay")
+            cache.swa_bounded_replay = False
         if bounded_replay_enabled(config):
             _configure_replay(config, layout)
+
+
+def _device_capability() -> tuple[int, int] | None:
+    """The compute capability of the GPU vLLM serves on, or None without one.
+    The platform reads it without initializing CUDA in the engine process."""
+    capability = current_platform.get_device_capability()
+    return None if capability is None else (capability.major, capability.minor)
 
 
 def _configure_replay(config: VllmConfig, layout: SparseCheckpointLayout) -> None:
