@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.0.0](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v2.0.0...v3.0.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* The plugin registers the new names only.
+    - HF `model_type`: `bienenelfe1`, `bienenelfe1_1` (was `kolibri1`,
+    `kolibri1_1`)
+    - vLLM architectures: `Bienenelfe1ForCausalLM`,
+    `Bienenelfe1_1ForCausalLM`
+    - reasoning and tool call parsers: `bienenelfe1`, `bienenelfe`
+    - environment variables: `BIENENELFE_VLLM_*` (was `KOLIBRI_VLLM_*`)
+    - module `aleph_alpha_inference.bienenelfe1` (was `.kolibri1`)
+    Checkpoints need a `config.json` with the new `model_type` and
+    `architectures`.
+
+### Miscellaneous Chores
+
+* rename Kolibri to Bienenelfe ([#16](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/16)) ([#18](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/18)) ([9c50ed5](https://github.com/Aleph-Alpha/aleph-alpha-inference/commit/9c50ed5a67116ead722ccfcd18a80deb15970455))
+
 ## [2.0.0](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v1.0.0...v2.0.0) (2026-11-23)
 
 
