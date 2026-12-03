@@ -31,7 +31,7 @@ def build(
     config = VllmConfig()
     config.model_config = SimpleNamespace(
         get_num_attention_heads=lambda _: 48,
-        hf_config=SimpleNamespace(model_type="kolibri1"),
+        hf_config=SimpleNamespace(model_type="bienenelfe1"),
         hf_text_config=SimpleNamespace(),
         rswa_window=None,
         is_mm_prefix_lm=False,

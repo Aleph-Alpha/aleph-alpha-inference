@@ -18,14 +18,14 @@ from aleph_alpha_inference.env import env_choice
 logger = init_logger(f"vllm.{__name__}")
 
 # "1" (default) relaxes the threshold, "0" keeps Python's.
-MODE_ENV = "KOLIBRI_VLLM_RELAX_FULL_GC"
+MODE_ENV = "BIENENELFE_VLLM_RELAX_FULL_GC"
 FULL_GC_THRESHOLD = 1000
 
 
 def relax_full_gc() -> bool:
     """Make full garbage collections rarer for the rest of this process.
 
-    Reads `KOLIBRI_VLLM_RELAX_FULL_GC` ("1", unset or any other value: relax,
+    Reads `BIENENELFE_VLLM_RELAX_FULL_GC` ("1", unset or any other value: relax,
     "0": keep the interpreter's setting) and changes the process-wide `gc`
     thresholds.
 
@@ -38,17 +38,17 @@ def relax_full_gc() -> bool:
     """
     mode = env_choice(MODE_ENV, ("0", "1"), "1")
     if mode == "0":
-        logger.info("Kolibri full GC relaxation disabled by %s=0", MODE_ENV)
+        logger.info("Bienenelfe full GC relaxation disabled by %s=0", MODE_ENV)
         return False
     threshold0, threshold1, threshold2 = gc.get_threshold()
     gc.set_threshold(threshold0, threshold1, FULL_GC_THRESHOLD)
     if gc.get_threshold()[2] != FULL_GC_THRESHOLD:
         logger.info(
-            "This Python has no full GC threshold; Kolibri leaves its GC as it is"
+            "This Python has no full GC threshold; Bienenelfe leaves its GC as it is"
         )
         return False
     logger.info(
-        "Kolibri full GC threshold %d -> %d (%s=0 keeps it)",
+        "Bienenelfe full GC threshold %d -> %d (%s=0 keeps it)",
         threshold2,
         FULL_GC_THRESHOLD,
         MODE_ENV,

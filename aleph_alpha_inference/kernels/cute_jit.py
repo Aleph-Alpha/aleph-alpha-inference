@@ -43,7 +43,7 @@ _DTYPES = {
 
 @lru_cache(maxsize=1)
 def fingerprint():
-    """Hash of the Kolibri kernel sources, FA4's sources and the DSL versions."""
+    """Hash of the Bienenelfe kernel sources, FA4's sources and the DSL versions."""
     h = hashlib.sha256(cache_utils._compute_source_fingerprint().encode())
     for root in (
         Path(__file__).parent,
@@ -55,7 +55,7 @@ def fingerprint():
     return h.hexdigest()
 
 
-# Every Kolibri executable cache, by name, for audits.
+# Every Bienenelfe executable cache, by name, for audits.
 CACHES = {}
 
 
@@ -64,7 +64,7 @@ def jit_cache(name):
     if name in CACHES:
         raise ValueError(f"Duplicate CuTe executable cache {name}")
     if cache_utils.CUTE_DSL_CACHE_ENABLED:
-        path = cache_utils.get_cache_path() / "kolibri" / fingerprint()[:32] / name
+        path = cache_utils.get_cache_path() / "bienenelfe" / fingerprint()[:32] / name
         CACHES[name] = cache_utils.JITPersistentCache(path)
     else:
         CACHES[name] = cache_utils.JITCache()
@@ -153,7 +153,7 @@ class Executables:
 
 
 def executable_counts():
-    """Executables held per Kolibri cache, and in FA4's forward caches."""
+    """Executables held per Bienenelfe cache, and in FA4's forward caches."""
     counts = {name: len(cache.cache) for name, cache in CACHES.items()}
     for module, attr in (
         ("flash_attn.cute.interface", "_flash_attn_fwd"),

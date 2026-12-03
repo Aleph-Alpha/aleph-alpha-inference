@@ -6,7 +6,7 @@ cyclic GC.
 A collection visits every element of every tracked list in the generations it
 collects. A 1M-token request brings two prompt lists of a million ints into
 the engine core, plus a block list per KV cache group, so one young collection
-took 287-521 ms with 32 Kolibri 1.1 requests of 1M per engine on B200. Under
+took 287-521 ms with 32 Bienenelfe 1.1 requests of 1M per engine on B200. Under
 data parallelism every engine waits for the slowest at each step, so such a
 pause stalls every GPU. Reference counting still frees these lists, and none
 of them can be part of a reference cycle once blocks refer to their pool
@@ -35,7 +35,7 @@ _PyObject_GC_UnTrack.argtypes = [ctypes.py_object]
 _PyObject_GC_UnTrack.restype = None
 
 # "1" (default) patches vLLM, "0" leaves its lists tracked.
-MODE_ENV = "KOLIBRI_VLLM_GC_UNTRACK"
+MODE_ENV = "BIENENELFE_VLLM_GC_UNTRACK"
 MODES = ("0", "1")
 FIRST_FIXED_VLLM = "0.34.0"
 
@@ -296,7 +296,7 @@ def untrack_request_lists(mode: str | None = None) -> bool:
     servers.
 
     Args:
-        mode: One of `MODES`; read from `KOLIBRI_VLLM_GC_UNTRACK` when None,
+        mode: One of `MODES`; read from `BIENENELFE_VLLM_GC_UNTRACK` when None,
             defaulting to "1", also for a value that is not a mode. "0" only keeps the plugin from patching: a
             vLLM that ships the fix untracks these lists regardless.
 
@@ -313,7 +313,7 @@ def untrack_request_lists(mode: str | None = None) -> bool:
     if mode not in MODES:
         raise ValueError(f"{MODE_ENV} must be one of {MODES}, got {mode!r}")
     if mode == "0":
-        logger.info("Kolibri leaves vLLM's request lists in the GC: %s=0", MODE_ENV)
+        logger.info("Bienenelfe leaves vLLM's request lists in the GC: %s=0", MODE_ENV)
         return False
     if Version(vllm.__version__) >= Version(FIRST_FIXED_VLLM):
         logger.info("vLLM %s keeps request lists out of the GC", vllm.__version__)
@@ -326,7 +326,7 @@ def untrack_request_lists(mode: str | None = None) -> bool:
     _patch_block_pool()
     _patch_front_end()
     logger.info(
-        "Kolibri keeps vLLM's per-request lists out of the cyclic GC (%s=0 "
+        "Bienenelfe keeps vLLM's per-request lists out of the cyclic GC (%s=0 "
         "leaves them tracked)",
         MODE_ENV,
     )

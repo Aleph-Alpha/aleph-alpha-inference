@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""Native vLLM paging for full-head FP4 routing and NVFP4 Kolibri KV storage."""
+"""Native vLLM paging for full-head FP4 routing and NVFP4 Bienenelfe KV storage."""
 
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
@@ -214,7 +214,7 @@ def serving_backend(index_compression):
     """
     if index_compression != 16:
         raise ValueError(
-            "Kolibri sparse serving supports only mean16 routing "
+            "Bienenelfe sparse serving supports only mean16 routing "
             f"(index_compression=16); got {index_compression}"
         )
     return Block8Backend
@@ -259,7 +259,7 @@ class Block8Impl(AttentionImpl):
         )
         if kv_sharing_target_layer_name is not None:
             raise ValueError(
-                "Kolibri KV-sharing layers read their source's cache "
+                "Bienenelfe KV-sharing layers read their source's cache "
                 "(aleph_alpha_inference.model.vllm_shared_kv.SharedKVAttention)"
             )
         self.scale, self.kv_cache_dtype = scale, kv_cache_dtype

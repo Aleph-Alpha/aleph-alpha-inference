@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""Reasoning parsers for the Kolibri model family.
+"""Reasoning parsers for the Bienenelfe model family.
 
 The chat template and the reasoning parser split one job. The template
 decides whether the generation prompt already contains the closed, empty
@@ -9,7 +9,7 @@ decides whether the generation prompt already contains the closed, empty
 on). The parser decides, token by token, whether generated text is reasoning
 or answer, and its starting state must match what the template rendered.
 
-The Kolibri template switches thinking off when
+The Bienenelfe template switches thinking off when
 ``reasoning_effort`` is ``"none"``; only when no ``reasoning_effort`` is
 given does it fall back to ``enable_thinking``. vLLM's stock Qwen3 parser
 reads ``enable_thinking`` alone. vLLM derives that from a top-level
@@ -18,7 +18,7 @@ the stock parser goes wrong when the effort arrives in
 ``chat_template_kwargs`` or contradicts an explicit ``enable_thinking``. It
 then starts in the wrong state and, on the non-streaming path where it never
 sees the prompt, files the answer as reasoning or the reasoning as answer.
-``Kolibri1Parser`` derives the starting state the same way the template
+``Bienenelfe1Parser`` derives the starting state the same way the template
 does.
 
 This covers the generation prompt only: a continued final assistant message
@@ -34,7 +34,7 @@ from vllm.parser.qwen3 import Qwen3Parser
 
 
 def thinking_enabled(chat_template_kwargs: Mapping[str, Any] | None) -> bool:
-    """Whether the Kolibri chat template renders the prompt for thinking.
+    """Whether the Bienenelfe chat template renders the prompt for thinking.
 
     Mirrors the template's switch: a ``reasoning_effort`` other than ``None``
     wins, and only ``"none"`` disables thinking. Without it, only a literal
@@ -48,8 +48,8 @@ def thinking_enabled(chat_template_kwargs: Mapping[str, Any] | None) -> bool:
     return kwargs.get("enable_thinking") is not False
 
 
-class Kolibri1Parser(Qwen3Parser):
-    """Qwen3 grammar with the starting state chosen like the Kolibri 1 template."""
+class Bienenelfe1Parser(Qwen3Parser):
+    """Qwen3 grammar with the starting state chosen like the Bienenelfe 1 template."""
 
     def __init__(self, tokenizer, tools=None, **kwargs) -> None:
         chat_kwargs = dict(kwargs.get("chat_template_kwargs") or {})
@@ -58,5 +58,5 @@ class Kolibri1Parser(Qwen3Parser):
         super().__init__(tokenizer, tools, **kwargs)
 
 
-class Kolibri1ParserReasoningAdapter(ParserEngineReasoningAdapter):
-    _parser_engine_cls = Kolibri1Parser
+class Bienenelfe1ParserReasoningAdapter(ParserEngineReasoningAdapter):
+    _parser_engine_cls = Bienenelfe1Parser

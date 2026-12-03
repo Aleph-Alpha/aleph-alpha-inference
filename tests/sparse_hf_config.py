@@ -15,7 +15,7 @@ FULL_LAYERS = tuple(range(4, NUM_LAYERS, 5))
 
 
 def sparse_hf_config(**overrides: Any) -> SimpleNamespace:
-    """The sparse layout keys of a Kolibri 1 config without index compression
+    """The sparse layout keys of a Bienenelfe 1 config without index compression
     and without shared K/V.
 
     Args:
@@ -62,8 +62,8 @@ def exported_sparse_config(**overrides: Any) -> dict[str, Any]:
     kv_source_layers[9] = kv_source_layers[14] = kv_source_layers[49] = 4
     kv_source_layers[34] = kv_source_layers[39] = kv_source_layers[44] = 29
     return {
-        "architectures": ["Kolibri1_1ForCausalLM"],
-        "model_type": "kolibri1_1",
+        "architectures": ["Bienenelfe1_1ForCausalLM"],
+        "model_type": "bienenelfe1_1",
         "num_hidden_layers": NUM_LAYERS,
         "num_attention_heads": 48,
         "num_key_value_heads": 4,

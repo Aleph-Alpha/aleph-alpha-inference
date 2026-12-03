@@ -5,7 +5,7 @@
 In steady decode, a request needs a new KV block, frees a sliding-window block
 or fills a prefix-cache block only when it crosses a block boundary of some
 KV-cache group. vLLM still walks every group for every request on every step.
-Kolibri has 21 groups, so this bookkeeping dominates the engine-core host time
+Bienenelfe has 21 groups, so this bookkeeping dominates the engine-core host time
 in decode. The fast path returns early from plain decode calls until a request
 reaches its next boundary.
 
@@ -32,7 +32,7 @@ logger = init_logger(f"vllm.{__name__}")
 
 # "1" (default) skips calls, "0" turns the fast path off, "check" runs the
 # real call anyway and asserts that skipping it would have changed nothing.
-MODE_ENV = "KOLIBRI_VLLM_DECODE_FAST_PATH"
+MODE_ENV = "BIENENELFE_VLLM_DECODE_FAST_PATH"
 MODES = ("0", "1", "check")
 SUPPORTED_VLLM_VERSION = "0.33."
 # The wrapper passes these on by position, so it must match vLLM's order.
@@ -58,7 +58,7 @@ def install_decode_fast_path(manager_cls=KVCacheManager, mode=None) -> bool:
 
     Args:
         manager_cls: `KVCacheManager` or a subclass, patched in place.
-        mode: One of `MODES`; read from `KOLIBRI_VLLM_DECODE_FAST_PATH` when
+        mode: One of `MODES`; read from `BIENENELFE_VLLM_DECODE_FAST_PATH` when
             None, defaulting to "1", also for a value that is not a mode.
 
     Returns:
@@ -70,14 +70,14 @@ def install_decode_fast_path(manager_cls=KVCacheManager, mode=None) -> bool:
         mode = env_choice(MODE_ENV, MODES, "1")
     if mode not in MODES:
         raise ValueError(f"{MODE_ENV} must be one of {MODES}, got {mode!r}")
-    if "_kolibri_fast_path_mode" in vars(manager_cls):
+    if "_bienenelfe_fast_path_mode" in vars(manager_cls):
         return True
     if mode == "0":
-        logger.info("Kolibri decode fast path disabled by %s=0", MODE_ENV)
+        logger.info("Bienenelfe decode fast path disabled by %s=0", MODE_ENV)
         return False
     if not vllm.__version__.startswith(SUPPORTED_VLLM_VERSION):
         logger.warning(
-            "Kolibri decode fast path skipped: written for vLLM %sx, found %s",
+            "Bienenelfe decode fast path skipped: written for vLLM %sx, found %s",
             SUPPORTED_VLLM_VERSION,
             vllm.__version__,
         )
@@ -85,7 +85,7 @@ def install_decode_fast_path(manager_cls=KVCacheManager, mode=None) -> bool:
     parameters = tuple(inspect.signature(manager_cls.allocate_slots).parameters)
     if parameters != ALLOCATE_SLOTS_PARAMETERS:
         logger.warning(
-            "Kolibri decode fast path skipped: vLLM %s's allocate_slots takes %s",
+            "Bienenelfe decode fast path skipped: vLLM %s's allocate_slots takes %s",
             vllm.__version__,
             parameters,
         )
@@ -94,8 +94,8 @@ def install_decode_fast_path(manager_cls=KVCacheManager, mode=None) -> bool:
     manager_cls.allocate_slots = _wrap_allocate_slots(manager_cls.allocate_slots, mode)
     manager_cls.free = _wrap_free(manager_cls.free)
     manager_cls.pop_blocks_for_free = _wrap_free(manager_cls.pop_blocks_for_free)
-    manager_cls._kolibri_fast_path_mode = mode
-    logger.info("Kolibri decode fast path installed (mode %s)", mode)
+    manager_cls._bienenelfe_fast_path_mode = mode
+    logger.info("Bienenelfe decode fast path installed (mode %s)", mode)
     return True
 
 
@@ -145,7 +145,7 @@ def _wrap_allocate_slots(original, mode):
             and reserved_blocks == 0
             and _supported(self, mode)
         )
-        states = self.__dict__.get("_kolibri_fast_path_states")
+        states = self.__dict__.get("_bienenelfe_fast_path_states")
         if not plain_decode:
             if states is not None:
                 states.pop(request.request_id, None)
@@ -156,7 +156,7 @@ def _wrap_allocate_slots(original, mode):
         num_tokens_need_slot = min(total + num_new_tokens, self.max_model_len)
         processed = max(0, total - request.num_in_flight_tokens)
         num_tokens_to_cache = min(total + num_new_tokens, request.num_tokens)
-        cache_unit = num_tokens_to_cache // self._kolibri_fast_path_boundary
+        cache_unit = num_tokens_to_cache // self._bienenelfe_fast_path_boundary
         state = states.get(request.request_id)
         skip = (
             state is not None
@@ -191,7 +191,7 @@ def _wrap_free(original):
 
     @functools.wraps(original)
     def free(self, request):
-        states = self.__dict__.get("_kolibri_fast_path_states")
+        states = self.__dict__.get("_bienenelfe_fast_path_states")
         if states is not None:
             states.pop(request.request_id, None)
         return original(self, request)
@@ -202,7 +202,7 @@ def _wrap_free(original):
 def _supported(manager, mode) -> bool:
     """Whether every KV-cache group of `manager` changes only at the boundaries
     the fast path tracks. Decided once per manager; also sets up its state."""
-    supported = manager.__dict__.get("_kolibri_fast_path_supported")
+    supported = manager.__dict__.get("_bienenelfe_fast_path_supported")
     if supported is not None:
         return supported
     groups = manager.coordinator.single_type_managers
@@ -222,30 +222,30 @@ def _supported(manager, mode) -> bool:
     )
     names = sorted({type(group).__name__ for group in groups})
     if supported:
-        manager._kolibri_fast_path_states = {}
+        manager._bienenelfe_fast_path_states = {}
         # The token counts at which any group caches a block are multiples of
         # this, including the partial-tail hash boundary. The hybrid
         # coordinator rounds to the scheduler block size, a common multiple of
         # the group block sizes.
-        manager._kolibri_fast_path_boundary = math.gcd(
+        manager._bienenelfe_fast_path_boundary = math.gcd(
             manager.block_pool.hash_block_size,
             *(group.block_size for group in groups),
         )
         logger.info(
-            "Kolibri decode fast path active (mode %s) for %d KV-cache groups %s",
+            "Bienenelfe decode fast path active (mode %s) for %d KV-cache groups %s",
             mode,
             len(groups),
             names,
         )
     else:
         logger.warning(
-            "Kolibri decode fast path inactive for KV-cache managers %s "
+            "Bienenelfe decode fast path inactive for KV-cache managers %s "
             "(eagle %s, reprefillable tokens %d)",
             names,
             manager.use_eagle,
             manager.coordinator.num_reprefillable_tokens,
         )
-    manager._kolibri_fast_path_supported = supported
+    manager._bienenelfe_fast_path_supported = supported
     return supported
 
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""The production Kolibri 1 KV cache plan, resolved by vLLM's own planner.
+"""The production Bienenelfe 1 KV cache plan, resolved by vLLM's own planner.
 
 Each block packs SWA pages in pairs, or the four global KV owners' pages
 (K/V, routing keys, summaries and partial sums in one record each).
@@ -50,8 +50,8 @@ NUM_BLOCKS = AVAILABLE_MEMORY // BLOCK_STRIDE
 
 def model_config(max_model_len=266240):
     return {
-        "architectures": ["Kolibri1_1ForCausalLM"],
-        "model_type": "kolibri1",
+        "architectures": ["Bienenelfe1_1ForCausalLM"],
+        "model_type": "bienenelfe1",
         "hidden_size": 512,
         "num_hidden_layers": NUM_LAYERS,
         "num_attention_heads": 48,

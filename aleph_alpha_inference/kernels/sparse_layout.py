@@ -26,8 +26,8 @@ SPARSE_LAYOUT_KEYS = (
 )
 
 # The `layer_types` entries of the layers that run sparse attention.
-# Transformers names them "indexed_attention". Earlier Kolibri 1.1 checkpoints
-# list them as "full_attention", like the full-attention layers of Kolibri 1.
+# Transformers names them "indexed_attention". Earlier Bienenelfe 1.1 checkpoints
+# list them as "full_attention", like the full-attention layers of Bienenelfe 1.
 SPARSE_LAYER_TYPES = ("indexed_attention", "full_attention")
 
 

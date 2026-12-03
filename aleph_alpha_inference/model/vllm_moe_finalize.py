@@ -9,7 +9,7 @@ from run to run (vLLM issue 54945). Passing `use_fused_finalize=False` makes
 FlashInfer add them in a fixed order. vLLM 0.33 does not pass the option, so
 this module wraps the function vLLM calls.
 
-On Kolibri 1 sparse on one B200, the unfused finalize cost 0 to 4% of offline
+On Bienenelfe 1 sparse on one B200, the unfused finalize cost 0 to 4% of offline
 throughput; Triton MoE, the other deterministic choice, cost 6 to 11%.
 
 FlashInfer tunes the unfused finalize's GEMMs separately. With one process,
@@ -35,7 +35,7 @@ from aleph_alpha_inference.env import env_choice
 logger = init_logger(f"vllm.{__name__}")
 
 # "1" (default) passes `use_fused_finalize=False`, "0" keeps vLLM's call.
-MODE_ENV = "KOLIBRI_VLLM_DETERMINISTIC_MOE"
+MODE_ENV = "BIENENELFE_VLLM_DETERMINISTIC_MOE"
 MODES = ("0", "1")
 SUPPORTED_VLLM_VERSION = "0.33."
 
@@ -44,7 +44,7 @@ def install_deterministic_moe_finalize(mode: str | None = None) -> bool:
     """Make vLLM's FlashInfer CUTLASS MoE add expert outputs in a fixed order.
 
     Args:
-        mode: One of `MODES`; read from `KOLIBRI_VLLM_DETERMINISTIC_MOE` when
+        mode: One of `MODES`; read from `BIENENELFE_VLLM_DETERMINISTIC_MOE` when
             None, defaulting to "1", also for a value that is not a mode.
 
     Returns:
@@ -76,7 +76,7 @@ def install_deterministic_moe_finalize(mode: str | None = None) -> bool:
     )
 
     original = module.flashinfer_cutlass_fused_moe
-    if getattr(original, "_kolibri_unfused_finalize", False):
+    if getattr(original, "_bienenelfe_unfused_finalize", False):
         return True
 
     @functools.wraps(original)
@@ -84,7 +84,7 @@ def install_deterministic_moe_finalize(mode: str | None = None) -> bool:
         kwargs.setdefault("use_fused_finalize", False)
         return original(*args, **kwargs)
 
-    flashinfer_cutlass_fused_moe._kolibri_unfused_finalize = True
+    flashinfer_cutlass_fused_moe._bienenelfe_unfused_finalize = True
     module.flashinfer_cutlass_fused_moe = flashinfer_cutlass_fused_moe
     logger.info("FlashInfer MoE uses its deterministic, unfused finalize")
     return True

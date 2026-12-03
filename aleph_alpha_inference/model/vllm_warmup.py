@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""Compile every Kolibri prefill attention executable before serving.
+"""Compile every Bienenelfe prefill attention executable before serving.
 
 vLLM's startup dummy batches are short, so the first long prompt used to
 compile CuTe executables in the middle of a DP/EP step while the other ranks
@@ -143,7 +143,7 @@ def warm_up_attention(state, prepare, input_buffers, block_tables, kv_cache_conf
     torch.accelerator.empty_cache()
     after = executable_counts()
     logger.info(
-        "Kolibri attention warmup compiled %d executables in %.1f s; "
+        "Bienenelfe attention warmup compiled %d executables in %.1f s; "
         "executables per cache: %s",
         sum(after.values()) - sum(compiles.values()),
         time.perf_counter() - start,

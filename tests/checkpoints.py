@@ -8,9 +8,9 @@ import os
 import torch
 from safetensors.torch import save_file
 
-KOLIBRI1_CONFIG = {
-    "architectures": ["Kolibri1ForCausalLM"],
-    "model_type": "kolibri1",
+BIENENELFE1_CONFIG = {
+    "architectures": ["Bienenelfe1ForCausalLM"],
+    "model_type": "bienenelfe1",
     "hidden_size": 256,
     "num_hidden_layers": 6,
     "num_attention_heads": 8,
@@ -44,6 +44,12 @@ KOLIBRI1_CONFIG = {
     "tie_word_embeddings": False,
     "dtype": "bfloat16",
     "use_cache": True,
+}
+
+KOLIBRI1_CONFIG = {
+    **BIENENELFE1_CONFIG,
+    "architectures": ["Kolibri1ForCausalLM"],
+    "model_type": "kolibri1",
 }
 
 
@@ -99,8 +105,8 @@ def write_checkpoint(tensors: dict, cfg: dict, model_dir: str) -> str:
     return model_dir
 
 
-def write_kolibri1_checkpoint(model_dir: str, cfg: dict = KOLIBRI1_CONFIG) -> str:
-    """Write a Kolibri 1 checkpoint with random weights for the config `cfg`."""
+def write_bienenelfe1_checkpoint(model_dir: str, cfg: dict = BIENENELFE1_CONFIG) -> str:
+    """Write a Bienenelfe 1 checkpoint with random weights for the config `cfg`."""
     H = cfg["hidden_size"]
 
     tensors: dict[str, torch.Tensor] = {

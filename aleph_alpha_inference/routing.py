@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""Fused sigmoid_logit_add router for Kolibri 1.
+"""Fused sigmoid_logit_add router for Bienenelfe 1.
 
 torchtitan's ``sigmoid_logit_add`` router selects the top-k experts over
 ``logits + expert_bias`` and weights them with the unbiased
 ``sigmoid(logits)``. No FlashInfer/TRT-LLM routing method implements this
 (DeepSeek-V3 / MiniMax2 add the bias after the sigmoid and renormalise), so
-Kolibri 1 routes through vLLM's ``custom_routing_function`` hook.
+Bienenelfe 1 routes through vLLM's ``custom_routing_function`` hook.
 
 Written in torch, that hook costs three kernels per layer: ``torch.topk``'s
 gatherTopK + bitonicSort and an inductor gather/sigmoid kernel. At batch 1
