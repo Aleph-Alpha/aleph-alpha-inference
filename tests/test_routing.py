@@ -22,7 +22,7 @@ import torch._dynamo
 
 pytestmark = pytest.mark.gpu
 
-REAL_EXPERTS, REAL_TOP_K = 384, 6  # Kolibri 1
+REAL_EXPERTS, REAL_TOP_K = 384, 6  # Bienenelfe 1
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +39,7 @@ def _cuda_and_compile_limits():
 
 
 def _reference(logits, bias, topk, renormalize):
-    from aleph_alpha_inference.kolibri1 import sigmoid_logit_add_routing
+    from aleph_alpha_inference.bienenelfe1 import sigmoid_logit_add_routing
 
     return sigmoid_logit_add_routing(
         hidden_states=None,
@@ -70,7 +70,7 @@ def _make_inputs(num_tokens, num_experts, distribution, seed=0):
         # many tokens share experts and scores sit close together.
         logits, bias = randn(num_tokens, num_experts) * 0.3, randn(num_experts) * 10
     elif distribution == "zero_bias":
-        # Freshly initialised bias (torch.zeros in Kolibri1SparseMoeBlock).
+        # Freshly initialised bias (torch.zeros in Bienenelfe1SparseMoeBlock).
         logits = randn(num_tokens, num_experts)
         bias = torch.zeros(num_experts, device="cuda")
     elif distribution == "saturated":
@@ -162,7 +162,7 @@ def _check_against_reference(logits, bias, topk, renormalize):
     "distribution", ["randn", "bias_dominated", "zero_bias", "saturated"]
 )
 def test_real_config_matches_reference(num_tokens, distribution):
-    """Kolibri 1's 384 experts / top-6 across decode and prefill batch sizes."""
+    """Bienenelfe 1's 384 experts / top-6 across decode and prefill batch sizes."""
     logits, bias = _make_inputs(num_tokens, REAL_EXPERTS, distribution)
     _check_against_reference(logits, bias, REAL_TOP_K, renormalize=False)
 
@@ -194,7 +194,7 @@ def test_shapes_match_reference(num_experts, topk, num_tokens):
     [(384, 6, 1), (384, 6, 4096), (100, 7, 1025), (6, 6, 1025)],
 )
 def test_renormalize_matches_reference(num_experts, topk, num_tokens):
-    """Kolibri 1 runs with norm_topk_prob=False; the renormalize branch only
+    """Bienenelfe 1 runs with norm_topk_prob=False; the renormalize branch only
     needs a few shapes, including topk == num_experts."""
     logits, bias = _make_inputs(num_tokens, num_experts, "randn", seed=num_experts)
     _check_against_reference(logits, bias, topk, renormalize=True)
@@ -206,7 +206,7 @@ def test_renormalize_matches_reference(num_experts, topk, num_tokens):
 @pytest.mark.parametrize("logits_dtype", [torch.float32, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("bias_dtype", [torch.float32, torch.bfloat16])
 def test_input_dtypes(logits_dtype, bias_dtype):
-    """Kolibri 1 feeds float32 logits and a float32 bias, but the hook accepts
+    """Bienenelfe 1 feeds float32 logits and a float32 bias, but the hook accepts
     any router_logits_dtype; both sides must upcast the same way."""
     logits, bias = _make_inputs(1025, REAL_EXPERTS, "randn")
     # Low-precision inputs produce exact score ties, handled as sets.
@@ -366,21 +366,21 @@ def test_cuda_graph_replay(num_tokens):
 # -- Model hook ---------------------------------------------------------------
 
 
-def test_kolibri1_routing_dispatch():
-    """``kolibri1_routing`` (the FusedMoE custom_routing_function) uses the
+def test_bienenelfe1_routing_dispatch():
+    """``bienenelfe1_routing`` (the FusedMoE custom_routing_function) uses the
     fused kernel on CUDA and the torch reference on CPU; both agree."""
-    from aleph_alpha_inference.kolibri1 import kolibri1_routing
+    from aleph_alpha_inference.bienenelfe1 import bienenelfe1_routing
 
     logits, bias = _make_inputs(257, REAL_EXPERTS, "bias_dominated")
     hidden = torch.zeros(257, 16, device="cuda")
 
-    weights, ids = kolibri1_routing(hidden, logits, REAL_TOP_K, False, bias)
+    weights, ids = bienenelfe1_routing(hidden, logits, REAL_TOP_K, False, bias)
     ref_weights, ref_ids = _reference(logits, bias, REAL_TOP_K, False)
     _assert_bit_identical(
         weights, ids, ref_weights, ref_ids, False, _scores(logits, bias)
     )
 
-    cpu_weights, cpu_ids = kolibri1_routing(
+    cpu_weights, cpu_ids = bienenelfe1_routing(
         hidden.cpu(), logits.cpu(), REAL_TOP_K, False, bias.cpu()
     )
     assert cpu_ids.device.type == "cpu"
@@ -388,7 +388,7 @@ def test_kolibri1_routing_dispatch():
     torch.testing.assert_close(cpu_weights, weights.cpu(), rtol=1e-6, atol=0)
 
     # Column-strided logits are made contiguous before the kernel.
-    t_weights, t_ids = kolibri1_routing(
+    t_weights, t_ids = bienenelfe1_routing(
         hidden, logits.t().contiguous().t(), REAL_TOP_K, False, bias
     )
     assert torch.equal(t_ids, ids) and torch.equal(t_weights, weights)

@@ -63,7 +63,7 @@ def test_other_vllm_version_is_skipped(
 
 
 def test_rejects_unknown_mode() -> None:
-    with pytest.raises(ValueError, match="KOLIBRI_VLLM_DETERMINISTIC_MOE"):
+    with pytest.raises(ValueError, match="BIENENELFE_VLLM_DETERMINISTIC_MOE"):
         install_deterministic_moe_finalize("check")
 
 

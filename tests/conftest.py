@@ -3,7 +3,7 @@
 
 import pytest
 
-from checkpoints import write_kolibri1_checkpoint
+from checkpoints import KOLIBRI1_CONFIG, write_bienenelfe1_checkpoint
 
 
 def pytest_addoption(parser):
@@ -31,5 +31,12 @@ def register_plugin():
 
 
 @pytest.fixture(scope="session")
+def bienenelfe1_model_dir(tmp_path_factory) -> str:
+    return write_bienenelfe1_checkpoint(str(tmp_path_factory.mktemp("bienenelfe1")))
+
+
+@pytest.fixture(scope="session")
 def kolibri1_model_dir(tmp_path_factory) -> str:
-    return write_kolibri1_checkpoint(str(tmp_path_factory.mktemp("kolibri1")))
+    return write_bienenelfe1_checkpoint(
+        str(tmp_path_factory.mktemp("kolibri1")), KOLIBRI1_CONFIG
+    )

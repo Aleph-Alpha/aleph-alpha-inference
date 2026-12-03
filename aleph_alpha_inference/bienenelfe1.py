@@ -56,7 +56,7 @@ def compute_layer_is_full_attention(config: Any) -> list[bool]:
     """Per-layer full-attention flags from the config's ``layer_types``.
 
     A layer is full attention when it is listed as ``"full_attention"``, or as
-    a sparse layer type of Kolibri 1.1, whose attention attends without a
+    a sparse layer type of Bienenelfe 1.1, whose attention attends without a
     window and without RoPE before it is made sparse. Other layers are
     sliding-window.
     """
@@ -64,7 +64,7 @@ def compute_layer_is_full_attention(config: Any) -> list[bool]:
     layer_types = getattr(config, "layer_types", None)
     if layer_types is None:
         raise ValueError(
-            "Kolibri 1 configs must define layer_types (one of "
+            "Bienenelfe 1 configs must define layer_types (one of "
             '"full_attention" / "sliding_attention" per layer).'
         )
     if len(layer_types) != num_layers:
@@ -75,7 +75,7 @@ def compute_layer_is_full_attention(config: Any) -> list[bool]:
     return [lt in SPARSE_LAYER_TYPES for lt in layer_types]
 
 
-class Kolibri1Attention(nn.Module):
+class Bienenelfe1Attention(nn.Module):
     """Grouped-query attention with per-layer sliding-window and RNoPE."""
 
     def __init__(
@@ -116,7 +116,7 @@ class Kolibri1Attention(nn.Module):
             sliding_window = getattr(config, "sliding_window", None)
             if sliding_window is None or sliding_window <= 0:
                 raise ValueError(
-                    "Kolibri 1 configs must set sliding_window to a positive "
+                    "Bienenelfe 1 configs must set sliding_window to a positive "
                     "token span for sliding-attention layers, got "
                     f"{sliding_window}."
                 )
@@ -242,7 +242,7 @@ def build_router_gate(
     return gate
 
 
-def kolibri1_routing(
+def bienenelfe1_routing(
     hidden_states: torch.Tensor,
     gating_output: torch.Tensor,
     topk: int,
@@ -284,7 +284,7 @@ def expert_counts(vllm_config: VllmConfig, ep_size: int) -> ExpertCounts:
     return ExpertCounts(logical, redundant, physical, physical // ep_size)
 
 
-class Kolibri1SparseMoeBlock(nn.Module):
+class Bienenelfe1SparseMoeBlock(nn.Module):
     """Sigmoid-logit-add-routed MoE with an internal router and one shared
     expert."""
 
@@ -306,7 +306,7 @@ class Kolibri1SparseMoeBlock(nn.Module):
                 f"the number of experts {config.num_experts}."
             )
 
-        # Expert-count bookkeeping read by Kolibri1ForCausalLM's
+        # Expert-count bookkeeping read by Bienenelfe1ForCausalLM's
         # MixtureOfExperts attributes and updated on elastic EP rescaling.
         counts = expert_counts(vllm_config, ep_size)
         self.n_logical_experts = counts.logical
@@ -323,11 +323,11 @@ class Kolibri1SparseMoeBlock(nn.Module):
         )
         if not shared_expert_intermediate_size:
             raise ValueError(
-                "Kolibri 1 configs must set shared_expert_intermediate_size "
-                "(Kolibri 1 always has one shared expert), got "
+                "Bienenelfe 1 configs must set shared_expert_intermediate_size "
+                "(Bienenelfe 1 always has one shared expert), got "
                 f"{shared_expert_intermediate_size}."
             )
-        # Kolibri names the module ``shared_experts`` (plural), matching
+        # Bienenelfe names the module ``shared_experts`` (plural), matching
         # the checkpoint layout.
         self.shared_experts = Qwen3MoeMLP(
             hidden_size=config.hidden_size,
@@ -353,7 +353,7 @@ class Kolibri1SparseMoeBlock(nn.Module):
             num_redundant_experts=self.n_redundant_experts,
             is_sequence_parallel=self.is_sequence_parallel,
             custom_routing_function=partial(
-                kolibri1_routing,
+                bienenelfe1_routing,
                 e_score_correction_bias=self.gate.e_score_correction_bias,
             ),
             router_logits_dtype=self.gate.out_dtype,
@@ -366,7 +366,7 @@ class Kolibri1SparseMoeBlock(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         assert (
             hidden_states.dim() == 2
-        ), "Kolibri1SparseMoeBlock expects (num_tokens, hidden_size) inputs"
+        ), "Bienenelfe1SparseMoeBlock expects (num_tokens, hidden_size) inputs"
         num_tokens = hidden_states.shape[0]
 
         if self.is_sequence_parallel:
@@ -385,7 +385,7 @@ class Kolibri1SparseMoeBlock(nn.Module):
         return final_hidden_states
 
 
-class Kolibri1DecoderLayer(nn.Module):
+class Bienenelfe1DecoderLayer(nn.Module):
     """Sandwich-norm decoder block: input/post-attn/ffn/post-ffn RMSNorms."""
 
     def __init__(self, vllm_config: VllmConfig, prefix: str = "") -> None:
@@ -395,7 +395,7 @@ class Kolibri1DecoderLayer(nn.Module):
         layer_idx = extract_layer_index(prefix)
         is_full_attention = compute_layer_is_full_attention(config)[layer_idx]
 
-        self.self_attn = Kolibri1Attention(
+        self.self_attn = Bienenelfe1Attention(
             vllm_config=vllm_config,
             prefix=f"{prefix}.self_attn",
             is_full_attention=is_full_attention,
@@ -407,7 +407,7 @@ class Kolibri1DecoderLayer(nn.Module):
             intermediate_size = getattr(config, "mlp_only_intermediate_size", None)
             if not intermediate_size:
                 raise ValueError(
-                    "Kolibri 1 configs with mlp_only_layers must set "
+                    "Bienenelfe 1 configs with mlp_only_layers must set "
                     f"mlp_only_intermediate_size, got {intermediate_size}."
                 )
             self.mlp = Qwen3MoeMLP(
@@ -418,7 +418,7 @@ class Kolibri1DecoderLayer(nn.Module):
                 prefix=f"{prefix}.mlp",
             )
         else:
-            self.mlp = Kolibri1SparseMoeBlock(
+            self.mlp = Bienenelfe1SparseMoeBlock(
                 vllm_config=vllm_config, prefix=f"{prefix}.mlp"
             )
 
@@ -451,7 +451,7 @@ class Kolibri1DecoderLayer(nn.Module):
 
 
 @support_torch_compile
-class Kolibri1Model(nn.Module, EagleModelMixin):
+class Bienenelfe1Model(nn.Module, EagleModelMixin):
     hf_to_vllm_mapper = WeightsMapper(
         # torchtitan keeps the router bias at ``moe.router.expert_bias``;
         # vLLM stores it on the gate as ``e_score_correction_bias``.
@@ -463,7 +463,7 @@ class Kolibri1Model(nn.Module, EagleModelMixin):
             ".k_proj": (".qkv_proj", "k"),
             ".v_proj": (".qkv_proj", "v"),
             # .experts.gate_up_proj is handled by MoERunner.load_weights.
-            # Kolibri names its shared expert ``shared_experts`` (plural).
+            # Bienenelfe names its shared expert ``shared_experts`` (plural).
             ".shared_experts.gate_proj": (".shared_experts.gate_up_proj", 0),
             ".shared_experts.up_proj": (".shared_experts.gate_up_proj", 1),
             # Dense-prefix layers (mlp_only_layers).
@@ -487,7 +487,9 @@ class Kolibri1Model(nn.Module, EagleModelMixin):
         )
         self.start_layer, self.end_layer, self.layers = make_layers(
             config.num_hidden_layers,
-            lambda prefix: Kolibri1DecoderLayer(vllm_config=vllm_config, prefix=prefix),
+            lambda prefix: Bienenelfe1DecoderLayer(
+                vllm_config=vllm_config, prefix=prefix
+            ),
             prefix=f"{prefix}.layers",
         )
         self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -572,8 +574,8 @@ def pin_triton_for_small_fp8_blocks(vllm_config: VllmConfig) -> None:
         kernel_config.linear_backend = "triton"
 
 
-class Kolibri1ForCausalLM(nn.Module, SupportsPP, SupportsEagle3, MixtureOfExperts):
-    hf_to_vllm_mapper = Kolibri1Model.hf_to_vllm_mapper
+class Bienenelfe1ForCausalLM(nn.Module, SupportsPP, SupportsEagle3, MixtureOfExperts):
+    hf_to_vllm_mapper = Bienenelfe1Model.hf_to_vllm_mapper
     packed_modules_mapping = {
         "qkv_proj": ["q_proj", "k_proj", "v_proj"],
         "gate_up_proj": ["gate_proj", "up_proj"],
@@ -589,7 +591,7 @@ class Kolibri1ForCausalLM(nn.Module, SupportsPP, SupportsEagle3, MixtureOfExpert
         self.config = config
         self.quant_config = quant_config
 
-        self.model = Kolibri1Model(
+        self.model = Bienenelfe1Model(
             vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
         )
         self.lm_head = ParallelLMHead(
@@ -613,7 +615,7 @@ class Kolibri1ForCausalLM(nn.Module, SupportsPP, SupportsEagle3, MixtureOfExpert
             layer.mlp.experts
             for layer in self.model.layers
             if not isinstance(layer, PPMissingLayer)
-            and isinstance(layer.mlp, Kolibri1SparseMoeBlock)
+            and isinstance(layer.mlp, Bienenelfe1SparseMoeBlock)
         ]
         counts = expert_counts(vllm_config, get_ep_group().device_group.size())
 
@@ -637,7 +639,7 @@ class Kolibri1ForCausalLM(nn.Module, SupportsPP, SupportsEagle3, MixtureOfExpert
         self.num_redundant_experts = num_physical_experts - self.num_logical_experts
         for layer in self.model.layers:
             if isinstance(layer, PPMissingLayer) or not isinstance(
-                layer.mlp, Kolibri1SparseMoeBlock
+                layer.mlp, Bienenelfe1SparseMoeBlock
             ):
                 continue
             moe = layer.mlp

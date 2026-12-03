@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
 """SWA bounded replay serves the outputs of full computation.
 
-A reduced Kolibri 1 (production layout and attention, small MLPs and vocab)
+A reduced Bienenelfe 1 (production layout and attention, small MLPs and vocab)
 serves long prompts in chunked prefill, once with bounded replay and prefix
 caching and once computing every row of every layer without prefix caching.
 Both run eager (mode 0) or compiled with piecewise CUDA graphs (mode 3); a
@@ -81,8 +81,8 @@ COMPILATION = {
 def model_config():
     full = set(range(5, NUM_LAYERS + 1, 5))
     return {
-        "architectures": ["Kolibri1_1ForCausalLM"],
-        "model_type": "kolibri1",
+        "architectures": ["Bienenelfe1_1ForCausalLM"],
+        "model_type": "bienenelfe1",
         "hidden_size": 512,
         "num_hidden_layers": NUM_LAYERS,
         "num_attention_heads": 48,

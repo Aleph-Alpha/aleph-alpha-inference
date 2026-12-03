@@ -53,7 +53,7 @@ def test_pruned_tail_preserves_last_output_and_next_decode_cache(window, program
     assert (short[-1] - full[-1]).abs().max() > 1e-7
 
 
-def test_kolibri_bounds_and_invalid_inputs():
+def test_bienenelfe_bounds_and_invalid_inputs():
     assert required_replay_tokens(513, 20) == 10241
     assert required_replay_tokens(513, 8) == 4097
     assert required_replay_tokens(513, 0) == 1
@@ -103,7 +103,7 @@ def sparse_config(producers):
     "producers,layout",
     [((5, 20, 25, 30), (29, 8193, 20480)), ((5, 15, 20, 25), (24, 10241, 20480))],
 )
-def test_kolibri_replay_layouts(producers, layout):
+def test_bienenelfe_replay_layouts(producers, layout):
     actual = replay_layout(sparse_config(producers))
     assert (
         actual.decoder_start,

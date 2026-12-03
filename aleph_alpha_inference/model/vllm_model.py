@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""Sparse attention extension of the Kolibri 1 model in `kolibri1.py`.
+"""Sparse attention extension of the Bienenelfe 1 model in `bienenelfe1.py`.
 
 The native plugin retains checkpoint loading, FP8 linears/MoE, TP/DP, norms,
 SWA, tokenization and logits. Only attention modules are replaced, and
@@ -33,7 +33,7 @@ from vllm.utils.torch_utils import _encode_layer_name
 
 from aleph_alpha_inference.kernels.sparse_layout import SparseCheckpointLayout
 from aleph_alpha_inference.kernels.vllm_backend import serving_backend
-from aleph_alpha_inference.kolibri1 import Kolibri1ForCausalLM
+from aleph_alpha_inference.bienenelfe1 import Bienenelfe1ForCausalLM
 from aleph_alpha_inference.model.vllm_replay import bounded_replay_enabled, replay_layout
 from aleph_alpha_inference.model.vllm_shared_kv import SharedKVAttention
 
@@ -231,7 +231,7 @@ class ReplayDecoder(nn.Module):
     def forward(
         self, query: torch.Tensor, residual: torch.Tensor, positions: torch.Tensor
     ):
-        # Kolibri1DecoderLayer.forward past the attention input; the encoder
+        # Bienenelfe1DecoderLayer.forward past the attention input; the encoder
         # wrote this layer's KV.
         first = self.layers[0]
         attention = first.self_attn
@@ -260,13 +260,13 @@ def _require_supported_gpu() -> None:
     major, minor = torch.cuda.get_device_capability()
     if major != 10 and (major, minor) != (9, 0):
         raise ValueError(
-            "Kolibri sparse serving requires an SM100 GPU (compute capability "
+            "Bienenelfe sparse serving requires an SM100 GPU (compute capability "
             f"10.x, e.g. B200) or SM90 (H100); got {major}.{minor}"
         )
 
 
-# The class name follows the model name Kolibri 1.1.
-class Kolibri1_1ForCausalLM(Kolibri1ForCausalLM):  # noqa: N801
+# The class name follows the model name Bienenelfe 1.1.
+class Bienenelfe1_1ForCausalLM(Bienenelfe1ForCausalLM):  # noqa: N801
     model: Any
     # vLLM's DeepSeek-V4.1 model state reads these (see vllm_model_state.py).
     token_lookback_depth = 0
@@ -274,9 +274,9 @@ class Kolibri1_1ForCausalLM(Kolibri1ForCausalLM):  # noqa: N801
 
     @staticmethod
     def get_model_state_cls():
-        from aleph_alpha_inference.model.vllm_model_state import Kolibri1ModelState
+        from aleph_alpha_inference.model.vllm_model_state import Bienenelfe1ModelState
 
-        return Kolibri1ModelState
+        return Bienenelfe1ModelState
 
     def load_weights(self, weights):
         # Borrowed keys are normalized by their owner, so neither case needs a
@@ -298,7 +298,7 @@ class Kolibri1_1ForCausalLM(Kolibri1ForCausalLM):  # noqa: N801
             hf_config.num_key_value_heads,
             hf_config.head_dim,
         ) != (48, 4, 128):
-            raise ValueError("Kolibri sparse serving requires native Q48/KV4/D128")
+            raise ValueError("Bienenelfe sparse serving requires native Q48/KV4/D128")
         if vllm_config.parallel_config.decode_context_parallel_size != 1:
             raise NotImplementedError(
                 "Sparse routing does not yet support decode context parallelism"
@@ -361,7 +361,7 @@ class Kolibri1_1ForCausalLM(Kolibri1ForCausalLM):  # noqa: N801
         mode = vllm_config.compilation_config.mode
         if mode not in (CompilationMode.NONE, CompilationMode.VLLM_COMPILE):
             logger.warning_once(
-                "Kolibri decoder SWA bounded replay needs compilation mode 0 or 3; "
+                "Bienenelfe decoder SWA bounded replay needs compilation mode 0 or 3; "
                 "it is off, prefix replay stays on."
             )
             return
@@ -384,7 +384,7 @@ class Kolibri1_1ForCausalLM(Kolibri1ForCausalLM):  # noqa: N801
             first = replay_layers[0].self_attn
             first.decoder_replay_layers = self.decoder_replay_layers
         logger.info_once(
-            "Kolibri decoder SWA bounded replay (%s): in prefill steps without "
+            "Bienenelfe decoder SWA bounded replay (%s): in prefill steps without "
             "CUDA graphs, layer %d writes its KV for every token, and the rest "
             "of it and layers %d-%d run on each request's last %d tokens only. "
             "Prefix hits replay %d tokens.",
@@ -397,15 +397,15 @@ class Kolibri1_1ForCausalLM(Kolibri1ForCausalLM):  # noqa: N801
         )
 
     def _install_compiled_regions(self, vllm_config, decoder_start):
-        # Kolibri1Model's compiled forward never runs; the regions replace it.
+        # Bienenelfe1Model's compiled forward never runs; the regions replace it.
         self.model.do_not_compile = True
-        with set_model_tag("kolibri_replay_encoder"):
+        with set_model_tag("bienenelfe_replay_encoder"):
             self.replay_encoder = ReplayEncoder(
                 vllm_config=vllm_config,
                 model=self.model,
                 decoder_start=decoder_start,
             )
-        with set_model_tag("kolibri_replay_decoder"):
+        with set_model_tag("bienenelfe_replay_decoder"):
             self.replay_decoder = ReplayDecoder(
                 vllm_config=vllm_config,
                 model=self.model,
@@ -461,7 +461,7 @@ class Kolibri1_1ForCausalLM(Kolibri1ForCausalLM):  # noqa: N801
             )
             (hidden_states,) = self.decoder_replay_layers(query, residual, positions)
             return hidden_states
-        # Kolibri1Model.forward with the decoder on the replay batch; replay
+        # Bienenelfe1Model.forward with the decoder on the replay batch; replay
         # requires one pipeline stage.
         model = self.model
         hidden_states = (

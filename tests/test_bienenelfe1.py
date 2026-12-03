@@ -13,46 +13,48 @@ from vllm.model_executor.layers.quantization.fp8 import Fp8Config
 from vllm.model_executor.models.registry import ModelRegistry
 from vllm.reasoning import ReasoningParserManager
 from vllm.tool_parsers import ToolParserManager
-from aleph_alpha_inference.config import Kolibri1Config
+from aleph_alpha_inference.config import Bienenelfe1Config, Kolibri1Config
 from vllm.model_executor.models.utils import PPMissingLayer
-from aleph_alpha_inference import kolibri1
-from aleph_alpha_inference.kolibri1 import (
+from aleph_alpha_inference import bienenelfe1
+from aleph_alpha_inference.bienenelfe1 import (
     compute_layer_is_full_attention,
     expert_counts,
-    Kolibri1ForCausalLM,
+    Bienenelfe1ForCausalLM,
     pin_triton_for_small_fp8_blocks,
     sigmoid_logit_add_routing,
 )
-from aleph_alpha_inference.reasoning import Kolibri1ParserReasoningAdapter
-from aleph_alpha_inference.tool_parser import Kolibri1ToolParser
+from aleph_alpha_inference.reasoning import Bienenelfe1ParserReasoningAdapter
+from aleph_alpha_inference.tool_parser import Bienenelfe1ToolParser
 
-from checkpoints import KOLIBRI1_CONFIG
+from checkpoints import BIENENELFE1_CONFIG
 
 
 def test_registration(register_plugin):
+    assert "Bienenelfe1ForCausalLM" in ModelRegistry.get_supported_archs()
     assert "Kolibri1ForCausalLM" in ModelRegistry.get_supported_archs()
 
 
 def test_config_registration(register_plugin):
+    assert CONFIG_MAPPING[Bienenelfe1Config.model_type] is Bienenelfe1Config
     assert CONFIG_MAPPING[Kolibri1Config.model_type] is Kolibri1Config
 
 
 def test_reasoning_parser_registration(register_plugin):
-    for name in ("kolibri1", "kolibri"):
+    for name in ("bienenelfe1", "bienenelfe", "kolibri1", "kolibri"):
         parser_cls = ReasoningParserManager.get_reasoning_parser(name)
-        assert parser_cls is Kolibri1ParserReasoningAdapter
+        assert parser_cls is Bienenelfe1ParserReasoningAdapter
 
 
 def test_tool_parser_registration(register_plugin):
-    for name in ("kolibri1", "kolibri"):
-        assert ToolParserManager.get_tool_parser(name) is Kolibri1ToolParser
+    for name in ("bienenelfe1", "bienenelfe", "kolibri1", "kolibri"):
+        assert ToolParserManager.get_tool_parser(name) is Bienenelfe1ToolParser
 
 
-def test_config_parsing(register_plugin, kolibri1_model_dir):
-    config = AutoConfig.from_pretrained(kolibri1_model_dir)
-    assert isinstance(config, Kolibri1Config)
-    assert config.model_type == Kolibri1Config.model_type
-    assert config.architectures == ["Kolibri1ForCausalLM"]
+def test_config_parsing(register_plugin, bienenelfe1_model_dir):
+    config = AutoConfig.from_pretrained(bienenelfe1_model_dir)
+    assert isinstance(config, Bienenelfe1Config)
+    assert config.model_type == Bienenelfe1Config.model_type
+    assert config.architectures == ["Bienenelfe1ForCausalLM"]
     assert config.num_experts == 8
     assert config.head_dim == 32
     assert config.shared_expert_intermediate_size == 256
@@ -61,10 +63,20 @@ def test_config_parsing(register_plugin, kolibri1_model_dir):
     assert config.norm_topk_prob is False
 
     # Survives the save/load round trip vLLM and HF both perform.
-    reloaded = Kolibri1Config.from_dict(config.to_dict())
-    assert reloaded.model_type == Kolibri1Config.model_type
+    reloaded = Bienenelfe1Config.from_dict(config.to_dict())
+    assert reloaded.model_type == Bienenelfe1Config.model_type
     assert reloaded.sliding_window == config.sliding_window
     assert reloaded.layer_types == config.layer_types
+
+
+def test_kolibri_config_parsing(register_plugin, kolibri1_model_dir):
+    config = AutoConfig.from_pretrained(kolibri1_model_dir)
+    assert type(config) is Kolibri1Config
+    assert isinstance(config, Bienenelfe1Config)
+    assert config.architectures == ["Kolibri1ForCausalLM"]
+
+    reloaded = Kolibri1Config.from_dict(config.to_dict())
+    assert reloaded.model_type == "kolibri1"
 
 
 def test_config_disables_deep_gemm(monkeypatch):
@@ -73,7 +85,7 @@ def test_config_disables_deep_gemm(monkeypatch):
     monkeypatch.setenv("VLLM_USE_DEEP_GEMM_E8M0", "1")
 
     # When the config is built
-    Kolibri1Config(**KOLIBRI1_CONFIG)
+    Bienenelfe1Config(**BIENENELFE1_CONFIG)
 
     # Then both are disabled
     assert os.environ["VLLM_USE_DEEP_GEMM"] == "0"
@@ -82,7 +94,7 @@ def test_config_disables_deep_gemm(monkeypatch):
 
 def test_layer_pattern():
     """Hybrid attention pattern comes from layer_types; missing key errors."""
-    config = Kolibri1Config(**KOLIBRI1_CONFIG)
+    config = Bienenelfe1Config(**BIENENELFE1_CONFIG)
     flags = compute_layer_is_full_attention(config)
     assert flags == [False, False, False, False, True, True]
 
@@ -123,17 +135,17 @@ def test_pipeline_rank_without_moe_blocks_builds(monkeypatch):
         layers=[dense_layer, PPMissingLayer(), PPMissingLayer()],
         make_empty_intermediate_tensors=None,
     )
-    monkeypatch.setattr(kolibri1, "pin_triton_for_small_fp8_blocks", lambda _: None)
-    monkeypatch.setattr(kolibri1, "Kolibri1Model", lambda **_: model)
-    monkeypatch.setattr(kolibri1, "ParallelLMHead", lambda *_, **__: None)
-    monkeypatch.setattr(kolibri1, "LogitsProcessor", lambda *_: None)
+    monkeypatch.setattr(bienenelfe1, "pin_triton_for_small_fp8_blocks", lambda _: None)
+    monkeypatch.setattr(bienenelfe1, "Bienenelfe1Model", lambda **_: model)
+    monkeypatch.setattr(bienenelfe1, "ParallelLMHead", lambda *_, **__: None)
+    monkeypatch.setattr(bienenelfe1, "LogitsProcessor", lambda *_: None)
     monkeypatch.setattr(
-        kolibri1,
+        bienenelfe1,
         "get_ep_group",
         lambda: SimpleNamespace(device_group=SimpleNamespace(size=lambda: 4)),
     )
 
-    rank = Kolibri1ForCausalLM(vllm_config=_moe_vllm_config(64, 8))
+    rank = Bienenelfe1ForCausalLM(vllm_config=_moe_vllm_config(64, 8))
 
     assert rank.moe_layers == [] and rank.num_moe_layers == 0
     assert rank.num_logical_experts == rank.num_routed_experts == 64
@@ -175,7 +187,7 @@ def test_routing_semantics():
     torch.manual_seed(0)
     num_tokens, num_experts, top_k = 64, 384, 6
     logits = torch.randn(num_tokens, num_experts) * 3
-    # Magnitudes as observed in a trained Kolibri 1 checkpoint (up to ~20).
+    # Magnitudes as observed in a trained Bienenelfe 1 checkpoint (up to ~20).
     bias = torch.randn(num_experts) * 5
     hidden = torch.zeros(num_tokens, 8)  # unused by the routing function
 
@@ -206,9 +218,10 @@ def test_routing_semantics():
 
 
 @pytest.mark.gpu
-def test_model_loading(register_plugin, kolibri1_model_dir, tokenizer):
+@pytest.mark.parametrize("model_dir", ["bienenelfe1_model_dir", "kolibri1_model_dir"])
+def test_model_loading(register_plugin, model_dir, tokenizer, request):
     llm = LLM(
-        model=kolibri1_model_dir,
+        model=request.getfixturevalue(model_dir),
         tokenizer=tokenizer,
         enforce_eager=True,
         dtype="bfloat16",
@@ -224,7 +237,7 @@ def test_model_loading(register_plugin, kolibri1_model_dir, tokenizer):
 
 @pytest.mark.gpu
 def test_workers_run_without_deep_gemm(
-    register_plugin, kolibri1_model_dir, tokenizer, monkeypatch
+    register_plugin, bienenelfe1_model_dir, tokenizer, monkeypatch
 ):
     # Given DeepGEMM and its E8M0 scales enabled where vLLM is launched
     monkeypatch.setenv("VLLM_USE_DEEP_GEMM", "1")
@@ -233,7 +246,7 @@ def test_workers_run_without_deep_gemm(
 
     # When vLLM starts its engine core and workers
     llm = LLM(
-        model=kolibri1_model_dir,
+        model=bienenelfe1_model_dir,
         tokenizer=tokenizer,
         enforce_eager=True,
         dtype="bfloat16",
@@ -254,7 +267,7 @@ def test_workers_run_without_deep_gemm(
 
 def test_indexed_attention_layers_attend_like_full_attention_layers():
     """Sparse layers named `indexed_attention` get no window and no RoPE."""
-    config = Kolibri1Config(**KOLIBRI1_CONFIG)
+    config = Bienenelfe1Config(**BIENENELFE1_CONFIG)
     expected = compute_layer_is_full_attention(config)
     config.layer_types = [
         "indexed_attention" if kind == "full_attention" else kind

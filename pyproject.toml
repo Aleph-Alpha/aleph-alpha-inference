@@ -29,7 +29,7 @@ dependencies = [
     "vllm>=0.33.0,<0.34.0",
     "torch>=2.14.0",
     "transformers>=5.16.1",
-    # Kolibri 1.1 sparse attention kernels. 4.0.0b34 is the first beta that
+    # Bienenelfe 1.1 sparse attention kernels. 4.0.0b34 is the first beta that
     # accepts vLLM 0.33.0's apache-tvm-ffi 0.1.11.
     "flash-attn-4==4.0.0b34",
     "nvidia-cutlass-dsl[cu13]>=4.8.0",
@@ -38,7 +38,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# nvcc and headers for the native Kolibri 1.1 kernels, which are built on
+# nvcc and headers for the native Bienenelfe 1.1 kernels, which are built on
 # first use, where no CUDA 13 toolkit is installed. The kernels link CUDA 13's
 # cuBLASLt.
 cuda = ["cuda-toolkit[cccl,crt,cublas,cudart,curand,nvcc,nvjitlink,nvvm]>=13.0"]
@@ -64,6 +64,6 @@ testpaths = ["tests"]
 # The tests import their helpers by module name.
 pythonpath = ["tests", "tests/kernels"]
 markers = [
-    "gpu: needs CUDA and a vLLM-capable GPU (SM100 or SM90 for the Kolibri 1.1 kernels)",
+    "gpu: needs CUDA and a vLLM-capable GPU (SM100 or SM90 for the Bienenelfe 1.1 kernels)",
     "image: needs the serving image's native build setup (nvcc)",
 ]

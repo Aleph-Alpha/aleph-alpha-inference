@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""vLLM's DeepSeek-V4.1 model state, adapted to Kolibri's layers and backends.
+"""vLLM's DeepSeek-V4.1 model state, adapted to Bienenelfe's layers and backends.
 
 `DeepseekV41ModelState` implements SWA bounded replay model-agnostically except
 for two DeepSeek details this module replaces: which metadata builders take the
@@ -35,8 +35,8 @@ from aleph_alpha_inference.model.vllm_warmup import warm_up_attention
 logger = init_logger(f"vllm.{__name__}")
 
 
-class Kolibri1ReplayAttnMetadata(ReplayAttnMetadata):
-    """Hands the batch's replay starts to Kolibri's sliding-window builders."""
+class Bienenelfe1ReplayAttnMetadata(ReplayAttnMetadata):
+    """Hands the batch's replay starts to Bienenelfe's sliding-window builders."""
 
     def get_extra_attn_kwargs(self, attn_metadata_builder, num_reqs):
         if isinstance(attn_metadata_builder, CuteSWAMetadataBuilder):
@@ -46,13 +46,13 @@ class Kolibri1ReplayAttnMetadata(ReplayAttnMetadata):
 
 class _ReplayStarts(DefaultModelState):
     """Sits between `DeepseekV41ModelState` and `DefaultModelState` in the MRO,
-    so every replay start the DeepSeek state builds reaches Kolibri builders."""
+    so every replay start the DeepSeek state builds reaches Bienenelfe builders."""
 
     def prepare_attn(self, *args, model_specific_attn_metadata=None, **kwargs):
         # XXX: DeepseekV41ModelState names DeepSeek's SWA builder in
         # ReplayAttnMetadata. Remove when vLLM lets models choose the builders.
         if type(model_specific_attn_metadata) is ReplayAttnMetadata:
-            model_specific_attn_metadata = Kolibri1ReplayAttnMetadata(
+            model_specific_attn_metadata = Bienenelfe1ReplayAttnMetadata(
                 model_specific_attn_metadata.replay_start
             )
         return super().prepare_attn(
@@ -60,8 +60,8 @@ class _ReplayStarts(DefaultModelState):
         )
 
 
-class Kolibri1DecoderReplayCudaGraphManager(DecoderReplayCudaGraphManager):
-    """`DecoderReplayCudaGraphManager` with the inputs of Kolibri's decoder:
+class Bienenelfe1DecoderReplayCudaGraphManager(DecoderReplayCudaGraphManager):
+    """`DecoderReplayCudaGraphManager` with the inputs of Bienenelfe's decoder:
     hidden states, residual and positions."""
 
     def __init__(self, vllm_config, device, layers):
@@ -106,9 +106,9 @@ class Kolibri1DecoderReplayCudaGraphManager(DecoderReplayCudaGraphManager):
         ]
 
 
-class Kolibri1ModelState(DeepseekV41ModelState, _ReplayStarts):
-    """DeepSeek-V4.1's bounded replay for Kolibri; logs the KV cache audit and
-    compiles Kolibri's prefill attention executables before serving."""
+class Bienenelfe1ModelState(DeepseekV41ModelState, _ReplayStarts):
+    """DeepSeek-V4.1's bounded replay for Bienenelfe; logs the KV cache audit and
+    compiles Bienenelfe's prefill attention executables before serving."""
 
     _attention_warmup_pending = False
 
@@ -116,7 +116,7 @@ class Kolibri1ModelState(DeepseekV41ModelState, _ReplayStarts):
         compilation = vllm_config.compilation_config
         replay_graphs = compilation.cudagraph_decoder_replay
         # XXX: Keep DeepseekV41ModelState from building DeepSeek's replay
-        # graphs; the Kolibri ones follow. Remove with the manager's XXX.
+        # graphs; the Bienenelfe ones follow. Remove with the manager's XXX.
         compilation.cudagraph_decoder_replay = False
         try:
             super().__init__(vllm_config, model, encoder_cache, device)
@@ -141,7 +141,7 @@ class Kolibri1ModelState(DeepseekV41ModelState, _ReplayStarts):
                     "decoder_replay_trim_threshold must exceed the replay window "
                     f"of {layers.window} tokens: smaller graphs have nothing to trim"
                 )
-            self.replay_cudagraphs = Kolibri1DecoderReplayCudaGraphManager(
+            self.replay_cudagraphs = Bienenelfe1DecoderReplayCudaGraphManager(
                 vllm_config, device, layers
             )
             layers.trim_threshold = threshold
@@ -151,7 +151,7 @@ class Kolibri1ModelState(DeepseekV41ModelState, _ReplayStarts):
         audit = audit_cache(self.vllm_config.compilation_config.static_forward_context)
         audit["planned_bytes"] = sum(t.size for t in kv_cache_config.kv_cache_tensors)
         logger.info(
-            "Kolibri physical KV cache audit: %s", json.dumps(audit, sort_keys=True)
+            "Bienenelfe physical KV cache audit: %s", json.dumps(audit, sort_keys=True)
         )
         # vLLM binds a small cache to profile memory, then the sized one. The
         # profiling warmup compiles and loads every executable before KV sizing

@@ -11,7 +11,12 @@ from aleph_alpha_inference.kernels.sparse_layout import (
     SPARSE_LAYOUT_KEYS,
     SparseCheckpointLayout,
 )
-from aleph_alpha_inference.config import Kolibri1_1Config, Kolibri1Config
+from aleph_alpha_inference.config import (
+    Bienenelfe1_1Config,
+    Bienenelfe1Config,
+    Kolibri1_1Config,
+    Kolibri1Config,
+)
 
 from sparse_hf_config import (
     exported_sparse_config,
@@ -40,6 +45,8 @@ def test_flat_keys_load_as_the_layout(register_plugin: None, tmp_path: Path) -> 
 @pytest.mark.parametrize(
     "model_type, config_class",
     [
+        ("bienenelfe1", Bienenelfe1Config),
+        ("bienenelfe1_1", Bienenelfe1_1Config),
         ("kolibri1", Kolibri1Config),
         ("kolibri1_1", Kolibri1_1Config),
     ],
@@ -51,7 +58,7 @@ def test_every_sparse_model_type_loads_the_layout(
     config_class: type[PretrainedConfig],
 ) -> None:
     config = exported_sparse_config(
-        model_type=model_type, architectures=["Kolibri1_1ForCausalLM"]
+        model_type=model_type, architectures=["Bienenelfe1_1ForCausalLM"]
     )
     hf_config = parse_hf_config(config, tmp_path)
     assert type(hf_config) is config_class

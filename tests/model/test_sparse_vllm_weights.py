@@ -68,7 +68,9 @@ def _model(monkeypatch):
         )
         context[name] = layer.self_attn.attn
         layers.append(layer)
-    model = vllm_model.Kolibri1_1ForCausalLM.__new__(vllm_model.Kolibri1_1ForCausalLM)
+    model = vllm_model.Bienenelfe1_1ForCausalLM.__new__(
+        vllm_model.Bienenelfe1_1ForCausalLM
+    )
     nn.Module.__init__(model)
     model.model = nn.Module()
     model.model.layers = nn.ModuleList(layers)

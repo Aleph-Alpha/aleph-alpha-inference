@@ -70,7 +70,7 @@ def test_fast_path_installs_on_the_locked_vllm():
         f"vLLM {vllm.__version__}: check that the fast path still matches "
         "KVCacheManager, then update SUPPORTED_VLLM_VERSION"
     )
-    assert "_kolibri_fast_path_mode" in vars(FastKVCacheManager)
+    assert "_bienenelfe_fast_path_mode" in vars(FastKVCacheManager)
 
 
 def attention(spec_cls, block_size, **kwargs):
@@ -94,7 +94,7 @@ def sliding_window_groups():
 
 
 def bounded_replay_groups():
-    """Kolibri's layout: full attention plus SWA groups with bounded replay."""
+    """Bienenelfe's layout: full attention plus SWA groups with bounded replay."""
     return [
         attention(FullAttentionSpec, 64),
         attention(BoundedReplaySWASpec, 32, sliding_window=65, replay_tokens=129),
@@ -345,7 +345,7 @@ def test_unsupported_manager_keeps_stock_behavior():
     calls = count_skips(fast_manager)
     fast = Scheduler(fast_manager, requests, 1)
     assert fast.run() == stock.run()
-    assert not fast_manager._kolibri_fast_path_supported
+    assert not fast_manager._bienenelfe_fast_path_supported
     assert calls[0] > 0
 
 
@@ -378,4 +378,4 @@ def test_install_skips_other_allocate_slots_signatures():
             pass
 
     assert not install_decode_fast_path(Manager, mode="1")
-    assert "_kolibri_fast_path_mode" not in vars(Manager)
+    assert "_bienenelfe_fast_path_mode" not in vars(Manager)

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""SWA bounded replay for Kolibri encoder-decoder layouts on vLLM's DeepSeek-V4.1
+"""SWA bounded replay for Bienenelfe encoder-decoder layouts on vLLM's DeepSeek-V4.1
 machinery.
 
 Layers up to the last KV producer (the encoder) own SWA KV and write the shared
 global KV; the layers after it (the decoder) own only SWA KV. vLLM's bounded
 replay runs the decoder on each prefill's trailing window and rebuilds SWA KV
 after a prefix hit by recomputing the hit's tail. DeepSeek clips both to one
-sliding window; Kolibri uses the exact dependency spans below, so the final
+sliding window; Bienenelfe uses the exact dependency spans below, so the final
 outputs and the KV later steps read equal those of full computation.
 """
 
@@ -22,7 +22,7 @@ from vllm.v1.kv_cache_spec_registry import KVCacheSpecRegistry
 from aleph_alpha_inference.kernels.sparse_layout import SparseCheckpointLayout
 
 # The K/V producer layers (0-based) of the encoder-decoder layouts that
-# bounded replay supports: Kolibri 1.1's.
+# bounded replay supports: Bienenelfe 1.1's.
 _REPLAY_KV_PRODUCER_LAYERS = ((4, 19, 24, 29),)
 
 

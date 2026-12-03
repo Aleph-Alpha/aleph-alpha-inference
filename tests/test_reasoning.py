@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
-"""Unit tests for the Kolibri reasoning parsers.
+"""Unit tests for the Bienenelfe reasoning parsers.
 
 These drive the registered ``ReasoningParser`` adapters through the same
 ``DelegatingParser`` streaming path vLLM's chat serving layer uses, with a
 tiny mock tokenizer that only knows the delimiter tokens; every other word
 is one plain text token.
 
-Prompts are written the way the Kolibri chat template renders them. With
+Prompts are written the way the Bienenelfe chat template renders them. With
 thinking disabled the template prefills the closed, empty
 ``<think>\n\n</think>\n\n`` block right after ``<|im_start|>assistant\n``,
 so the model starts at the answer. The tests at the end render the real
-template, checked in as ``kolibri1_chat_template.jinja``, instead of
+template, checked in as ``bienenelfe1_chat_template.jinja``, instead of
 hand-written prompts.
 """
 
@@ -25,7 +25,7 @@ from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionReque
 from vllm.parser.abstract_parser import DelegatingParser
 from vllm.reasoning import ReasoningParserManager
 from aleph_alpha_inference.reasoning import thinking_enabled
-from aleph_alpha_inference.tool_parser import Kolibri1ToolParser
+from aleph_alpha_inference.tool_parser import Bienenelfe1ToolParser
 
 
 def _make_mock_tokenizer() -> MagicMock:
@@ -66,13 +66,13 @@ def _make_request() -> MagicMock:
 def reasoning_adapter_cls(register_plugin):
     """The adapter under test. Another parser's tests can override it and
     reuse the tests that take it or `parser`."""
-    return ReasoningParserManager.get_reasoning_parser("kolibri1")
+    return ReasoningParserManager.get_reasoning_parser("bienenelfe1")
 
 
 @pytest.fixture
-def kolibri1_adapter_cls(register_plugin):
-    """The adapter that follows the Kolibri 1 template's thinking switch."""
-    return ReasoningParserManager.get_reasoning_parser("kolibri1")
+def bienenelfe1_adapter_cls(register_plugin):
+    """The adapter that follows the Bienenelfe 1 template's thinking switch."""
+    return ReasoningParserManager.get_reasoning_parser("bienenelfe1")
 
 
 @pytest.fixture
@@ -89,7 +89,7 @@ def _make_parser(reasoning_adapter_cls, tokenizer, **chat_template_kwargs):
 
     class _DelegatingParser(DelegatingParser):
         reasoning_parser_cls = reasoning_adapter_cls
-        tool_parser_cls = Kolibri1ToolParser
+        tool_parser_cls = Bienenelfe1ToolParser
 
     return _DelegatingParser(tokenizer, chat_template_kwargs=chat_template_kwargs)
 
@@ -215,11 +215,13 @@ def test_thinking_on_kwargs(kwargs):
 
 
 @pytest.mark.parametrize("kwargs", THINKING_OFF_KWARGS, ids=_kwargs_id)
-def test_thinking_off_non_streaming_is_content(kolibri1_adapter_cls, tokenizer, kwargs):
+def test_thinking_off_non_streaming_is_content(
+    bienenelfe1_adapter_cls, tokenizer, kwargs
+):
     """Non-streaming never sees the prompt, so only the request kwargs tell
     the parser that the block is already closed. Started in the reasoning
     state it would file the whole answer as reasoning."""
-    adapter = kolibri1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
+    adapter = bienenelfe1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
     assert adapter.extract_reasoning("The answer.", _make_request()) == (
         None,
         "The answer.",
@@ -228,9 +230,9 @@ def test_thinking_off_non_streaming_is_content(kolibri1_adapter_cls, tokenizer, 
 
 @pytest.mark.parametrize("kwargs", THINKING_ON_KWARGS, ids=_kwargs_id)
 def test_thinking_on_non_streaming_splits_reasoning(
-    kolibri1_adapter_cls, tokenizer, kwargs
+    bienenelfe1_adapter_cls, tokenizer, kwargs
 ):
-    adapter = kolibri1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
+    adapter = bienenelfe1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
     reasoning, content = adapter.extract_reasoning(
         "<think>\nlet me see\n</think>\n\nThe answer.", _make_request()
     )
@@ -239,11 +241,11 @@ def test_thinking_on_non_streaming_splits_reasoning(
 
 @pytest.mark.parametrize("kwargs", THINKING_ON_KWARGS, ids=_kwargs_id)
 def test_thinking_on_non_streaming_truncated_is_reasoning(
-    kolibri1_adapter_cls, tokenizer, kwargs
+    bienenelfe1_adapter_cls, tokenizer, kwargs
 ):
     """Cut off mid-think, the output is reasoning only; this pins the parser
     to the reasoning state for every thinking-on combination."""
-    adapter = kolibri1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
+    adapter = bienenelfe1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
     assert adapter.extract_reasoning("<think>\nstill", _make_request()) == (
         "\nstill",
         None,
@@ -256,7 +258,7 @@ def test_thinking_on_non_streaming_truncated_is_reasoning(
 # between, one plain token per stretch, so the mock tokenizer can id them.
 # ---------------------------------------------------------------------------
 
-CHAT_TEMPLATE = (Path(__file__).parent / "kolibri1_chat_template.jinja").read_text()
+CHAT_TEMPLATE = (Path(__file__).parent / "bienenelfe1_chat_template.jinja").read_text()
 ALL_KWARGS = THINKING_OFF_KWARGS + THINKING_ON_KWARGS
 PREFILLED_BLOCK = "<think>\n\n</think>\n\n"
 USER_MESSAGES = [{"role": "user", "content": "hi"}]
@@ -296,10 +298,10 @@ def test_template_prefills_block_iff_thinking_off(kwargs):
 
 
 @pytest.mark.parametrize("kwargs", ALL_KWARGS, ids=_kwargs_id)
-def test_template_gate_agrees_with_parser(kolibri1_adapter_cls, tokenizer, kwargs):
+def test_template_gate_agrees_with_parser(bienenelfe1_adapter_cls, tokenizer, kwargs):
     """The structured-output gate: with thinking off, a grammar applies from
     the first token because the prefilled block already closed the reasoning."""
-    adapter = kolibri1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
+    adapter = bienenelfe1_adapter_cls(tokenizer, chat_template_kwargs=kwargs)
     prompt_ids = _token_ids(tokenizer, *_tokens(tokenizer, _render(kwargs)))
     assert adapter.is_reasoning_end(prompt_ids) == (not thinking_enabled(kwargs))
 
@@ -309,9 +311,9 @@ def test_template_gate_agrees_with_parser(kolibri1_adapter_cls, tokenizer, kwarg
 )
 @pytest.mark.parametrize("kwargs", THINKING_OFF_KWARGS, ids=_kwargs_id)
 def test_template_thinking_off_streams_as_content(
-    kolibri1_adapter_cls, tokenizer, kwargs, messages
+    bienenelfe1_adapter_cls, tokenizer, kwargs, messages
 ):
-    parser = _make_parser(kolibri1_adapter_cls, tokenizer, **kwargs)
+    parser = _make_parser(bienenelfe1_adapter_cls, tokenizer, **kwargs)
     prompt = _tokens(tokenizer, _render(kwargs, messages))
     assert _stream(parser, tokenizer, prompt, ["The", " answer."]) == [
         (None, "The"),
@@ -324,9 +326,9 @@ def test_template_thinking_off_streams_as_content(
 )
 @pytest.mark.parametrize("kwargs", THINKING_ON_KWARGS, ids=_kwargs_id)
 def test_template_thinking_on_streams_reasoning_then_content(
-    kolibri1_adapter_cls, tokenizer, kwargs, messages
+    bienenelfe1_adapter_cls, tokenizer, kwargs, messages
 ):
-    parser = _make_parser(kolibri1_adapter_cls, tokenizer, **kwargs)
+    parser = _make_parser(bienenelfe1_adapter_cls, tokenizer, **kwargs)
     prompt = _tokens(tokenizer, _render(kwargs, messages))
     generation = ["<think>", "thinking", "</think>", "answer"]
     assert _stream(parser, tokenizer, prompt, generation) == [

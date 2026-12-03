@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
 """Run vLLM's repetition detection on every n-th generated token only.
 
-Kolibri models loop by repeating passages of several hundred to ~2k tokens
+Bienenelfe models loop by repeating passages of several hundred to ~2k tokens
 verbatim, so catching them needs `repetition_detection.max_pattern_size`
 around 2048. vLLM scans the tail of every sequence on every generated token,
 in Python, at a cost linear in the pattern size: at 2048 that halved the
-decode step rate of a full batch (measured on Kolibri 1).
+decode step rate of a full batch (measured on Bienenelfe 1).
 
 The scan only asks whether the tail is currently repeating, so checking every
 `stride` tokens gives the same verdict at most `stride - 1` tokens later, at
@@ -25,7 +25,7 @@ from typing import Any
 
 from aleph_alpha_inference.env import env_int
 
-STRIDE_ENV_VAR = "KOLIBRI_VLLM_STRIDE"
+STRIDE_ENV_VAR = "BIENENELFE_VLLM_STRIDE"
 DEFAULT_STRIDE = 32
 
 Check = Callable[[Sequence[int], Any], bool]
@@ -46,7 +46,7 @@ def strided(check: Check, stride: int) -> Check:
 
 
 def stride_from_env() -> int:
-    """The stride from `KOLIBRI_VLLM_STRIDE`, or the default if it is unset
+    """The stride from `BIENENELFE_VLLM_STRIDE`, or the default if it is unset
     or not an integer."""
     return env_int(STRIDE_ENV_VAR, DEFAULT_STRIDE)
 

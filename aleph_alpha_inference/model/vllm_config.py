@@ -14,7 +14,7 @@ from aleph_alpha_inference.model.vllm_replay import bounded_replay_enabled, repl
 logger = init_logger(f"vllm.{__name__}")
 
 
-class Kolibri1SparseConfig(VerifyAndUpdateConfig):
+class Bienenelfe1SparseConfig(VerifyAndUpdateConfig):
     @staticmethod
     def verify_and_update_config(config: VllmConfig) -> None:
         layout = SparseCheckpointLayout.from_hf_config(
@@ -30,7 +30,7 @@ class Kolibri1SparseConfig(VerifyAndUpdateConfig):
             # which is incompatible with the paged NVFP4 routing kernel.
             cache.user_specified_block_size = True
         if cache.block_size != 128:
-            raise ValueError("Kolibri NVFP4 serving requires block_size=128")
+            raise ValueError("Bienenelfe NVFP4 serving requires block_size=128")
         if attention.backend is None:
             attention.backend = AttentionBackendEnum.FLASH_ATTN
         if attention.flash_attn_version is None:
@@ -40,7 +40,7 @@ class Kolibri1SparseConfig(VerifyAndUpdateConfig):
             or attention.flash_attn_version != 4
         ):
             raise ValueError(
-                "Kolibri sparse serving requires FLASH_ATTN with flash_attn_version=4"
+                "Bienenelfe sparse serving requires FLASH_ATTN with flash_attn_version=4"
             )
 
         # A prefix hit still recomputes the bounded-replay window (20,480 tokens
@@ -57,20 +57,22 @@ class Kolibri1SparseConfig(VerifyAndUpdateConfig):
 def _configure_replay(config: VllmConfig, layout: SparseCheckpointLayout) -> None:
     parallel = config.parallel_config
     if not layout.share_kv:
-        raise ValueError("Kolibri bounded replay requires shared KV")
+        raise ValueError("Bienenelfe bounded replay requires shared KV")
     if parallel.pipeline_parallel_size != 1 or parallel.use_ubatching:
-        raise ValueError("Kolibri bounded replay requires PP1 without microbatching")
+        raise ValueError("Bienenelfe bounded replay requires PP1 without microbatching")
     if config.speculative_config is not None:
-        raise ValueError("Kolibri bounded replay does not support speculative decoding")
+        raise ValueError(
+            "Bienenelfe bounded replay does not support speculative decoding"
+        )
     if not config.use_v2_model_runner:
-        raise ValueError("Kolibri bounded replay requires the V2 model runner")
+        raise ValueError("Bienenelfe bounded replay requires the V2 model runner")
     layout = replay_layout(config.model_config.hf_text_config)
     compilation = config.compilation_config
     if compilation.decoder_replay_trim_threshold <= layout.decoder_window:
         # vLLM's default suits DeepSeek's 128-token window.
         compilation.decoder_replay_trim_threshold = layout.decoder_window + 1
     logger.info(
-        "Kolibri SWA bounded replay: decoder window %d, prefix replay %d tokens",
+        "Bienenelfe SWA bounded replay: decoder window %d, prefix replay %d tokens",
         layout.decoder_window,
         layout.prefix_replay_tokens,
     )
