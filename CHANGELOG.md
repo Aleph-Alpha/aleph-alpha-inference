@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.1](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v3.0.0...v3.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* Update readme ([#21](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/21)) ([9fb6721](https://github.com/Aleph-Alpha/aleph-alpha-inference/commit/9fb6721481ac51e66b817a944be292eea371f5a7))
+
 ## [3.0.0](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v2.0.0...v3.0.0) (2026-12-03)
 
 
