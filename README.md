@@ -8,10 +8,6 @@ models. It adds:
 | [Bienenelfe 1](https://huggingface.co/Aleph-Alpha/Bienenelfe-1) | `Bienenelfe1ForCausalLM` | `bienenelfe1` | `bienenelfe1` |
 | [Bienenelfe 1.1](https://huggingface.co/Aleph-Alpha/Bienenelfe-1.1) | `Bienenelfe1_1ForCausalLM` | `bienenelfe1` | `bienenelfe1` |
 
-The models were called Kolibri before. Checkpoints that still name them
-`Kolibri1ForCausalLM` and `Kolibri1_1ForCausalLM` (`model_type` `kolibri1` and
-`kolibri1_1`) load as well.
-
 Bienenelfe 1.1 is Bienenelfe 1 with sparse attention: its full-attention layers
 attend over a selection of the context. The plugin brings the kernels for it,
 a bounded-replay sliding-window KV cache and the serving defaults it needs.
