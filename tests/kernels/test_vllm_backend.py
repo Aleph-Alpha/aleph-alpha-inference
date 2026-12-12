@@ -17,13 +17,19 @@ from vllm.v1.kv_cache_interface import (
 from aleph_alpha_inference.kernels.summary_cache import SummaryCache
 from aleph_alpha_inference.kernels.vllm_backend import (
     Block8Backend,
+    Block8Impl,
     Block8MetadataBuilder,
+    Block8TP2Backend,
     min_row_context,
+    record_bytes,
     record_fields,
     serving_backend,
+    TPHeads,
 )
 
 from sparse_hf_config import sparse_hf_config
+
+BACKEND = "aleph_alpha_inference.kernels.vllm_backend"
 
 
 @pytest.mark.parametrize("index_compression", [1, 8])
@@ -73,8 +79,6 @@ def test_record_fields_start_on_aligned_offsets():
 
 @pytest.mark.parametrize("offset,stride", [(256, 4 * 84480), (0, 4 * 84480 + 256)])
 def test_cache_view_rejects_unaligned_pages(monkeypatch, offset, stride):
-    import aleph_alpha_inference.kernels.vllm_backend as backend
-
     config = SimpleNamespace(
         model_config=SimpleNamespace(
             max_model_len=32768,
@@ -84,15 +88,14 @@ def test_cache_view_rejects_unaligned_pages(monkeypatch, offset, stride):
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=None),
         parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
     )
-    monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
-    impl = backend.Block8Impl(48, 128, 128**-0.5, num_kv_heads=4)
+    monkeypatch.setattr(f"{BACKEND}.get_current_vllm_config", lambda: config)
+    impl = Block8Impl(48, 128, 128**-0.5, num_kv_heads=4)
     backing = torch.empty(4 * stride + 1024, dtype=torch.uint8)
     start = -backing.data_ptr() % 512 + offset
     pages = backing[start:].as_strided((3, 1, 128, 660), (stride, 0, 660, 1))
     layers = {"owner": SimpleNamespace(kv_cache=pages)}
     monkeypatch.setattr(
-        backend,
-        "get_forward_context",
+        f"{BACKEND}.get_forward_context",
         lambda: SimpleNamespace(no_compile_layers=layers),
     )
     with pytest.raises(ValueError, match="512-byte aligned"):
@@ -174,8 +177,6 @@ def test_min_row_context_is_zero_when_unknown():
 
 
 def test_tensor_parallel_heads():
-    from aleph_alpha_inference.kernels.vllm_backend import TPHeads
-
     # Without tensor parallelism the routing heads are the first ones passed.
     heads = TPHeads.split(48, 4, 1)
     assert (heads.q, heads.kv, heads.route_q, heads.route_k) == (48, 4, 0, 0)
@@ -198,18 +199,11 @@ def test_tensor_parallel_heads():
 def test_unserved_tensor_parallel_heads_are_rejected(
     total_q, total_kv, tp_size, message
 ):
-    from aleph_alpha_inference.kernels.vllm_backend import TPHeads
-
     with pytest.raises(ValueError, match=message):
         TPHeads.split(total_q, total_kv, tp_size)
 
 
 def test_tp2_pages_store_two_heads_and_the_routing_fields():
-    from aleph_alpha_inference.kernels.vllm_backend import (
-        Block8TP2Backend,
-        record_bytes,
-    )
-
     assert serving_backend(16, 2) is Block8TP2Backend
     with pytest.raises(ValueError, match="2 or 4 KV heads per rank"):
         serving_backend(16, 1)
@@ -228,8 +222,6 @@ def test_tp2_pages_store_two_heads_and_the_routing_fields():
 
 
 def test_impl_requires_the_heads_a_rank_passes(monkeypatch):
-    import aleph_alpha_inference.kernels.vllm_backend as backend
-
     def config(tp_size):
         return SimpleNamespace(
             model_config=SimpleNamespace(
@@ -243,20 +235,18 @@ def test_impl_requires_the_heads_a_rank_passes(monkeypatch):
             ),
         )
 
-    monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config(2))
-    impl = backend.Block8Impl(36, 128, 128**-0.5, num_kv_heads=3)
+    monkeypatch.setattr(f"{BACKEND}.get_current_vllm_config", lambda: config(2))
+    impl = Block8Impl(36, 128, 128**-0.5, num_kv_heads=3)
     assert (impl.heads.q, impl.heads.kv) == (24, 2)
     with pytest.raises(ValueError, match="requires Q36/KV3/D128"):
-        backend.Block8Impl(48, 128, 128**-0.5, num_kv_heads=4)
-    monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config(1))
+        Block8Impl(48, 128, 128**-0.5, num_kv_heads=4)
+    monkeypatch.setattr(f"{BACKEND}.get_current_vllm_config", lambda: config(1))
     with pytest.raises(ValueError, match="requires Q48/KV4/D128"):
-        backend.Block8Impl(36, 128, 128**-0.5, num_kv_heads=3)
+        Block8Impl(36, 128, 128**-0.5, num_kv_heads=3)
 
 
 def _impl(monkeypatch, tp_size):
     """The implementation of a sparse layer on a rank of `tp_size`."""
-    import aleph_alpha_inference.kernels.vllm_backend as backend
-
     config = SimpleNamespace(
         model_config=SimpleNamespace(
             max_model_len=266240,
@@ -268,11 +258,11 @@ def _impl(monkeypatch, tp_size):
             use_ubatching=False, tensor_parallel_size=tp_size
         ),
     )
-    monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
-    monkeypatch.setattr(backend, "_workspace_owner", lambda: (0, 0))
-    monkeypatch.setattr(backend, "current_workspace_manager", lambda: None)
-    heads = backend.TPHeads.split(48, 4, tp_size)
-    impl = backend.Block8Impl(
+    monkeypatch.setattr(f"{BACKEND}.get_current_vllm_config", lambda: config)
+    monkeypatch.setattr(f"{BACKEND}._workspace_owner", lambda: (0, 0))
+    monkeypatch.setattr(f"{BACKEND}.current_workspace_manager", lambda: None)
+    heads = TPHeads.split(48, 4, tp_size)
+    impl = Block8Impl(
         heads.passed_q, 128, 128**-0.5, num_kv_heads=heads.passed_kv
     )
     impl.sparse_role = "indexer"
@@ -294,7 +284,6 @@ def _numbered_heads(rows, heads):
 def test_forward_attends_own_heads_and_routes_with_the_routing_heads(
     monkeypatch, tp_size, passed_q, own_q, route_q
 ):
-    import aleph_alpha_inference.kernels.vllm_backend as backend
     from aleph_alpha_inference.kernels.serving_compressed import ServingCompressedLayer
 
     impl = _impl(monkeypatch, tp_size)
@@ -314,7 +303,7 @@ def test_forward_attends_own_heads_and_routes_with_the_routing_heads(
         query_starts=(),
         min_context=0,
     )
-    monkeypatch.setattr(backend, "get_attention_context", lambda owner: (metadata,))
+    monkeypatch.setattr(f"{BACKEND}.get_attention_context", lambda owner: (metadata,))
     calls = []
 
     def run(self, q, *args, out, route_q, **kwargs):
