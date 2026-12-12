@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.1.0](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v3.0.1...v3.1.0) (2026-12-12)
+
+
+### Features
+
+* serve Bienenelfe 1.1 with a tensor parallel size of 2 ([#24](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/24)) ([ff75eb6](https://github.com/Aleph-Alpha/aleph-alpha-inference/commit/ff75eb673c56f08f2f215116b54c474be916516c))
+* serve Bienenelfe 1.1 with an FP8 KV cache ([#23](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/23)) ([b002bfe](https://github.com/Aleph-Alpha/aleph-alpha-inference/commit/b002bfe39f16755abd607939d5e73675757b1741))
+
+
+### Documentation
+
+* add Bienenelfe Mini to the README ([#26](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/26)) ([1a3f41f](https://github.com/Aleph-Alpha/aleph-alpha-inference/commit/1a3f41feb7e5d736600a747450ba5c32013ab7e4))
+
 ## [3.0.1](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v3.0.0...v3.0.1) (2026-12-10)
 
 
