@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aleph-alpha-inference"
-version = "3.0.1"
+version = "3.1.0"
 description = "vLLM plugin for Aleph Alpha models"
 readme = "README.md"
 requires-python = ">=3.12"
