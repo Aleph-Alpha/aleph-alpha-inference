@@ -117,6 +117,11 @@ def warm_up_attention(state, prepare, input_buffers, block_tables, kv_cache_conf
                     dtype=config.model_config.dtype,
                     device=state.device,
                 )
+                # With an FP8 KV cache, vLLM's Attention quantizes the queries of
+                # the sliding-window layers before their backend sees them.
+                query_quant = getattr(layer, "query_quant", None)
+                if query_quant is not None and layer.impl.supports_quant_query_input:
+                    q = query_quant(q.flatten(1), layer._q_scale)[0].view(q.shape)
                 kv = (
                     None
                     if owner != layer.layer_name
@@ -124,7 +129,7 @@ def warm_up_attention(state, prepare, input_buffers, block_tables, kv_cache_conf
                         tokens,
                         layer.num_kv_heads,
                         layer.head_size,
-                        dtype=q.dtype,
+                        dtype=config.model_config.dtype,
                         device=q.device,
                     )
                 )
@@ -132,7 +137,7 @@ def warm_up_attention(state, prepare, input_buffers, block_tables, kv_cache_conf
                     tokens,
                     layer.num_heads,
                     layer.head_size_v,
-                    dtype=q.dtype,
+                    dtype=config.model_config.dtype,
                     device=q.device,
                 )
                 layer.impl.forward(

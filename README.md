@@ -91,6 +91,10 @@ vllm serve Aleph-Alpha/Bienenelfe-1.1 \
   --enable-auto-tool-choice
 ```
 
+`--kv-cache-dtype fp8` also works for Bienenelfe 1.1. It halves the KV cache of
+the sliding-window layers and about doubles the tokens the cache holds; the
+sparse layers keep their 4-bit format either way.
+
 The plugin sets the vLLM options Bienenelfe 1.1 depends on: 128-token KV cache
 blocks, a BF16 KV cache and FlashAttention 4. It rejects other block sizes
 and attention backends. Bienenelfe 1.1 requires a tensor parallel size of 1; data

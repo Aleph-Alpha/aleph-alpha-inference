@@ -51,12 +51,17 @@ SHORT_PROMPT = 400
 # Two prompts in flight together: their decodes share one CUDA graph.
 CONCURRENT_PROMPT = 200
 # How each engine run serves: bounded replay and prefix caching.
-SETUPS: dict[str, dict[str, bool]] = {
+SETUPS: dict[str, dict[str, Any]] = {
     "full_computation": {"swa_bounded_replay": False, "enable_prefix_caching": False},
     "replay": {"swa_bounded_replay": True, "enable_prefix_caching": True},
     "replay_without_prefix_caching": {
         "swa_bounded_replay": True,
         "enable_prefix_caching": False,
+    },
+    "fp8_kv_cache": {
+        "swa_bounded_replay": True,
+        "enable_prefix_caching": False,
+        "kv_cache_dtype": "fp8",
     },
 }
 COMPILATION = {
@@ -165,10 +170,9 @@ def serve(model_dir: str, setup: str, compilation: str) -> list[dict[str, Any]]:
         max_num_batched_tokens=CHUNK,
         max_num_seqs=4,
         gpu_memory_utilization=0.4,
-        kv_cache_dtype="bfloat16",
         # Opt in; the setup's engine flag still turns caching off per run.
         additional_config={"prefix_caching": True},
-        **SETUPS[setup],
+        **{"kv_cache_dtype": "bfloat16", **SETUPS[setup]},
         # FlashInfer's MoE needs a JIT toolchain; any one backend serves both.
         kernel_config={"moe_backend": "triton"},
         compilation_config=COMPILATION[compilation],
@@ -261,6 +265,12 @@ def test_replay_without_prefix_caching_matches_full_computation(
     for actual, expected in zip(replayed, full):
         assert actual["tokens"] == expected["tokens"]
         assert actual["logprobs"] == expected["logprobs"]
+
+
+def test_fp8_kv_cache_serves(model_dir: Path) -> None:
+    """CUDA graph capture warms the sliding-window layers up with FP8 queries."""
+    served = run_engine(model_dir, "fp8_kv_cache", "full")
+    assert [len(r["tokens"]) for r in served] == [4] * 6
 
 
 if __name__ == "__main__":
