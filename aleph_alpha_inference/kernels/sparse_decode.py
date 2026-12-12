@@ -22,10 +22,10 @@ def split_capacity(total):
     return (total + MIN_SPLIT_TOKENS - 1) // MIN_SPLIT_TOKENS
 
 
-def workspace_shapes(batch, splits):
+def workspace_shapes(batch, splits, heads=4):
     """Shapes of the FP32 partial-output and reduction-statistic scratch for
-    `batch` decode rows of up to `splits` splits each."""
-    return ((batch * splits, 12, 4, 128), (batch * splits, 4, 12, 2))
+    `batch` decode rows of up to `splits` splits each and `heads` KV heads."""
+    return ((batch * splits, 12, heads, 128), (batch * splits, heads, 12, 2))
 
 
 # Executables are shared across decode batch sizes: eager DP decode sees every
@@ -55,7 +55,10 @@ def _sm_count():
 
 
 class SparseDecodeAttention:
-    """Attend each decode row over its `total` routed tokens of `cache`."""
+    """Attend each decode row over its `total` routed tokens of `cache`.
+
+    The queries have twelve heads per KV head of `cache`.
+    """
 
     def __init__(self, batch, cache, *, total):
         self.total = total
@@ -64,12 +67,16 @@ class SparseDecodeAttention:
             raise ValueError("Sparse decode requires a positive batch size")
         self.batch = batch
         self.cache = cache
-        self.kernel = SparseDecodeFP4Split(total)
-        self.combine = SplitCombine()
+        self.heads = cache.heads
+        self.q_heads = 12 * cache.heads
+        self.kernel = SparseDecodeFP4Split(total, cache.heads)
+        self.combine = SplitCombine(cache.heads)
 
     def _check_inputs(self, q, table, route, used, requests):
-        if q.shape != (self.batch, 1, 48, 128) or q.dtype != torch.bfloat16:
-            raise ValueError("Sparse decode requires BF16 queries [B, 1, 48, 128]")
+        if q.shape != (self.batch, 1, self.q_heads, 128) or q.dtype != torch.bfloat16:
+            raise ValueError(
+                f"Sparse decode requires BF16 queries [B, 1, {self.q_heads}, 128]"
+            )
         if q.device.type != "cuda" or q.device != self.cache.k.device:
             raise ValueError("Queries and cache must be on the same CUDA device")
         if (
@@ -116,7 +123,9 @@ class SparseDecodeAttention:
                 "Sparse decode requires partial-output and reduction-statistic scratch"
             )
         partial, stats = workspace
-        partial_shape, stats_shape = workspace_shapes(self.batch, self.splits)
+        partial_shape, stats_shape = workspace_shapes(
+            self.batch, self.splits, self.heads
+        )
         needed = partial_shape[0]
         if (
             partial.shape[0] < needed
@@ -144,7 +153,7 @@ class SparseDecodeAttention:
         """Write the attention output of every row to `out`.
 
         Args:
-            q: Queries, [batch, 1, 48, 128] BF16.
+            q: Queries, [batch, 1, 12 * cache.heads, 128] BF16.
             table: Pages of each request, [requests, pages] int32.
             route: Logical token positions each row attends, [batch, total]
                 int32.
@@ -165,9 +174,11 @@ class SparseDecodeAttention:
         self._check_inputs(q, table, route, used, requests)
         self._check_output(q, out)
         partial, stats = self._get_workspace(q, workspace)
-        out_view = out.view(self.batch, 48, 128)
+        # Rows may be strided: with tensor parallelism the routing heads
+        # follow each row's attention heads.
+        out_view = out[:, 0]
         tensors = [
-            q.view(self.batch, 48, 128),
+            q[:, 0],
             self.cache.k.view(torch.uint8),
             self.cache.v.view(torch.uint8),
             self.cache.ks,
@@ -185,7 +196,7 @@ class SparseDecodeAttention:
         _FP4_KERNELS.launch(
             self.kernel,
             tensors,
-            key=(self.total,),
+            key=(self.total, self.heads),
             scalars=(splits,),
             aligns=[4 if t.dtype == torch.int32 else 16 for t in tensors],
         )
@@ -193,6 +204,7 @@ class SparseDecodeAttention:
             _FP4_COMBINES.launch(
                 self.combine,
                 (partial, stats, out_view),
+                key=(self.heads,),
                 scalars=(splits,),
                 aligns=[16, 16, 8],
             )

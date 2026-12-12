@@ -41,32 +41,46 @@ class SummaryCache:
     Every tensor is [pages, bytes] uint8, indexed by the same page ids. Their
     rows may be strided views into one allocation, as vLLM packs pages.
 
+    With tensor parallelism a rank stores its own KV heads only, and every
+    rank stores the routing keys and summaries, which are those of the
+    model's KV head 0.
+
     Args:
         storage: K and V of every token and their scales.
-        routing: The NVFP4 keys of KV head 0 and their scales.
-        summaries: Per `BLOCK` tokens, the NVFP4 mean of KV head 0's keys
+        routing: The NVFP4 routing keys (the keys of the model's KV head 0)
+            and their scales.
+        summaries: Per `BLOCK` tokens, the NVFP4 mean of the routing keys
             (64 bytes each), then the means' scales (8 bytes each).
-        partial: The FP32 key sum of the page's open block.
+        partial: The FP32 routing key sum of the page's open block.
         page: Tokens per page.
+        heads: KV heads per token in `storage`.
 
     Raises:
-        ValueError: If `page` is not 128, a tensor does not hold complete
-            pages or the tensors are on different devices.
+        ValueError: If `page` is not 128, `heads` is not 2 or 4, a tensor does
+            not hold complete pages or the tensors are on different devices.
     """
 
-    # Per token: K and V (256 bytes each), then their scales (32 bytes each).
-    STORAGE_BYTES_PER_TOKEN = 576
+    # Per token and KV head: K and V (64 bytes each), then their scales
+    # (8 bytes each).
+    STORAGE_BYTES_PER_HEAD = 144
+    # Per token of the four KV heads without tensor parallelism.
+    STORAGE_BYTES_PER_TOKEN = 4 * STORAGE_BYTES_PER_HEAD
     # Per token: 64 routing key bytes, then 8 scale bytes, region-major per page.
     ROUTING_BYTES_PER_TOKEN = 72
     BLOCK = 16
     SUMMARY_BYTES = 72
     PARTIAL_BYTES = 512
 
-    def __init__(self, storage, routing, summaries, partial, page=128):
+    def __init__(self, storage, routing, summaries, partial, page=128, heads=4):
         if page != 128:
             raise ValueError("NVFP4 cache requires 128-token pages")
-        self.page = page
-        self.storage = page_rows(storage, None, page * self.STORAGE_BYTES_PER_TOKEN)
+        if heads not in (2, 4):
+            # The attention kernels copy a token's scales in 16-byte units.
+            raise ValueError(f"NVFP4 cache requires 2 or 4 KV heads, got {heads}")
+        self.page, self.heads = page, heads
+        self.storage = page_rows(
+            storage, None, page * heads * self.STORAGE_BYTES_PER_HEAD
+        )
         pages = storage.shape[0]
         self.routing = page_rows(routing, pages, page * self.ROUTING_BYTES_PER_TOKEN)
         blocks = page // self.BLOCK
@@ -84,10 +98,13 @@ class SummaryCache:
                 .view(pages, page, *shape)
             )
 
-        self.k = region(storage, 0, 256, torch.uint8, (4, 64))
-        self.v = region(storage, 256, 256, torch.uint8, (4, 64))
-        self.ks = region(storage, 512, 32, torch.float8_e4m3fn, (4, 8))
-        self.vs = region(storage, 544, 32, torch.float8_e4m3fn, (4, 8))
+        row, scales = 64 * heads, 8 * heads
+        self.k = region(storage, 0, row, torch.uint8, (heads, 64))
+        self.v = region(storage, row, row, torch.uint8, (heads, 64))
+        self.ks = region(storage, 2 * row, scales, torch.float8_e4m3fn, (heads, 8))
+        self.vs = region(
+            storage, 2 * row + scales, scales, torch.float8_e4m3fn, (heads, 8)
+        )
         self.rk = region(routing, 0, 64, torch.int8, (64,))
         self.rks = region(routing, 64, 8, torch.int32, (2,))
         self.summaries = summaries[:, :packed_bytes].view(pages, blocks, 64)
@@ -99,22 +116,26 @@ class SummaryCache:
         self.partial = partial[:, : self.PARTIAL_BYTES].view(torch.float32)
         native()  # Build the extension before serving, not on the first append.
 
-    def append(self, k, v, slots):
-        """Quantize and store K/V rows, head 0's routing keys and the
-        summaries of the blocks they complete.
+    def append(self, k, v, slots, route_k=None):
+        """Quantize and store K/V rows, the routing keys and the summaries of
+        the blocks they complete.
 
         Rows that write to the same page must hold consecutive, increasing
         slots. This is not checked.
 
         Args:
-            k: [rows, 4, 128] BF16 keys with 32-byte aligned rows.
+            k: [rows, heads, 128] BF16 keys with 32-byte aligned rows.
             v: The values, shaped and aligned like `k`.
             slots: [rows] int64 token slots (`page * 128 + offset`); negative
                 slots are skipped.
+            route_k: [rows, 128] BF16 routing keys with 32-byte aligned rows:
+                the keys of the model's KV head 0. Defaults to head 0 of `k`,
+                which is that head without tensor parallelism.
         """
         native().append_summary(
             k,
             v,
+            k[:, 0] if route_k is None else route_k,
             slots,
             self.storage,
             self.routing,
@@ -124,22 +145,23 @@ class SummaryCache:
         )
 
     @classmethod
-    def page_bytes(cls, page):
+    def page_bytes(cls, page, heads=4):
         """Bytes per page of each tensor the constructor takes, in order."""
         return (
-            page * cls.STORAGE_BYTES_PER_TOKEN,
+            page * heads * cls.STORAGE_BYTES_PER_HEAD,
             page * cls.ROUTING_BYTES_PER_TOKEN,
             page // cls.BLOCK * cls.SUMMARY_BYTES,
             cls.PARTIAL_BYTES,
         )
 
     @classmethod
-    def allocate(cls, pages, page=128, device="cuda"):
+    def allocate(cls, pages, page=128, device="cuda", heads=4):
         """A cache of `pages` uninitialised pages, one allocation per tensor."""
         return cls(
             *(
                 torch.empty(pages, width, device=device, dtype=torch.uint8)
-                for width in cls.page_bytes(page)
+                for width in cls.page_bytes(page, heads)
             ),
             page=page,
+            heads=heads,
         )

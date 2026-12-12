@@ -7,9 +7,15 @@
 #include <cuda_fp4.h>
 #include <cuda_fp8.h>
 #include <torch/extension.h>
-// One launch per append: each warp quantizes one token's K/V (and head 0's
-// routing key) with one 16-value scale group per lane, then the warp at the
-// start of each contiguous segment within a summary block updates its mean.
+// One launch per append: each warp quantizes one token's K/V (and its routing
+// key) with one 16-value scale group per lane, then the warp at the start of
+// each contiguous segment within a summary block updates its mean.
+//
+// A token has `heads` (1 to 4) K/V heads of 128 dims: the KV heads of this
+// tensor-parallel rank. A page holds its tokens' K rows (64 * heads bytes
+// each), their V rows, and 8 * heads bytes of K scales and of V scales per
+// token. The routing key is the key of the model's KV head 0. It is passed on
+// its own, since only the first rank has that head among its K/V heads.
 // A page has one partial sum. When one append both completes a block that an
 // earlier append opened (reading the old sum) and leaves a later block of the
 // same page open (writing the new sum), the completing warp does both, in
@@ -65,7 +71,7 @@ __device__ __forceinline__ bool follows(const int64_t *slots, int r,
   return r >= 0 && slots[r] == slot;
 }
 
-// Sum head 0's keys of rows [r, r + count) into vals, starting from the
+// Sum the routing keys of rows [r, r + count) into vals, starting from the
 // page's partial sum when the block was already open.
 __device__ __forceinline__ void segment_sum(
     const nv_bfloat16 *k, int64_t k_stride, int r, int count, bool open,
@@ -101,8 +107,10 @@ __device__ __forceinline__ void store_mean(float *vals, unsigned char *mean,
 }
 
 __global__ void append_summary_kernel(
-    const nv_bfloat16 *k, const nv_bfloat16 *v, const int64_t *slots, int rows,
-    int64_t k_stride, int64_t v_stride, unsigned char *storage, int64_t stride,
+    const nv_bfloat16 *k, const nv_bfloat16 *v, const nv_bfloat16 *route,
+    const int64_t *slots, int rows, int heads, int64_t k_stride,
+    int64_t v_stride, int64_t route_stride, unsigned char *storage,
+    int64_t stride,
     unsigned char *routing, int64_t routing_stride, unsigned char *mean,
     unsigned char *scales, float *partial, int64_t mean_stride,
     int64_t scale_stride, int64_t partial_stride) {
@@ -115,17 +123,23 @@ __global__ void append_summary_kernel(
     return;
   int64_t p = slot / page;
   int offset = slot % page, head = lane / 8, group = lane % 8;
-  auto *base = storage + p * stride;
-  int dest = offset * 4 + head;
-  const Group key = quantize16(k + int64_t(r) * k_stride + lane * 16);
-  store(key, base + dest * 64 + group * 8, base + 512 * page + dest * 8 + group);
-  store(quantize16(v + int64_t(r) * v_stride + lane * 16),
-        base + 256 * page + dest * 64 + group * 8,
-        base + 544 * page + dest * 8 + group);
+  if (head < heads) {
+    auto *base = storage + p * stride;
+    int dest = offset * heads + head;
+    store(quantize16(k + int64_t(r) * k_stride + lane * 16),
+          base + dest * 64 + group * 8,
+          base + 128 * heads * page + dest * 8 + group);
+    store(quantize16(v + int64_t(r) * v_stride + lane * 16),
+          base + 64 * heads * page + dest * 64 + group * 8,
+          base + 136 * heads * page + dest * 8 + group);
+  }
+  // The routing keys and their sums below read `route`, not `k`.
+  k = route;
+  k_stride = route_stride;
   if (lane < 8) {
-    // Head 0's key is also the routing key.
     auto *rb = routing + p * routing_stride;
-    store(key, rb + offset * 64 + lane * 8, rb + 64 * page + offset * 8 + lane);
+    store(quantize16(k + int64_t(r) * k_stride + lane * 16),
+          rb + offset * 64 + lane * 8, rb + 64 * page + offset * 8 + lane);
   }
   // Summary: only the first row of a contiguous segment within a block.
   int in_block = slot % block;
@@ -186,26 +200,34 @@ __global__ void append_summary_kernel(
   }
 }
 
-// k, v: [rows, 4, 128] BF16; slots: [rows] int64 token slots (page * 128 +
-// offset), negative ones are skipped; storage, routing: [pages, bytes] uint8;
-// mean: [pages, 8, 64] uint8; scales: [pages, 8, 2] int32; partial:
+// k, v: [rows, heads, 128] BF16 with 1 to 4 heads; route: [rows, 128] BF16,
+// the key of the model's KV head 0; slots: [rows] int64 token slots (page *
+// 128 + offset), negative ones are skipped; storage, routing: [pages, bytes]
+// uint8; mean: [pages, 8, 64] uint8; scales: [pages, 8, 2] int32; partial:
 // [pages, 128] FP32.
-void append_summary(torch::Tensor k, torch::Tensor v, torch::Tensor slots,
-                    torch::Tensor storage, torch::Tensor routing,
-                    torch::Tensor mean, torch::Tensor scales,
-                    torch::Tensor partial) {
+void append_summary(torch::Tensor k, torch::Tensor v, torch::Tensor route,
+                    torch::Tensor slots, torch::Tensor storage,
+                    torch::Tensor routing, torch::Tensor mean,
+                    torch::Tensor scales, torch::Tensor partial) {
   c10::cuda::CUDAGuard g(k.device());
   TORCH_CHECK(k.scalar_type() == at::kBFloat16 &&
               v.scalar_type() == at::kBFloat16 && k.dim() == 3 &&
-              k.size(1) == 4 && k.size(2) == 128 && v.sizes() == k.sizes() &&
-              k.stride(1) == 128 && k.stride(2) == 1 && v.stride(1) == 128 &&
-              v.stride(2) == 1);
+              k.size(1) >= 1 && k.size(1) <= 4 && k.size(2) == 128 &&
+              v.sizes() == k.sizes() && k.stride(1) == 128 &&
+              k.stride(2) == 1 && v.stride(1) == 128 && v.stride(2) == 1);
+  TORCH_CHECK(route.scalar_type() == at::kBFloat16 && route.dim() == 2 &&
+              route.size(0) == k.size(0) && route.size(1) == 128 &&
+              route.stride(1) == 1 && route.device() == k.device());
   TORCH_CHECK(k.stride(0) % 16 == 0 && v.stride(0) % 16 == 0 &&
+              route.stride(0) % 16 == 0 &&
               reinterpret_cast<uintptr_t>(k.data_ptr()) % 32 == 0 &&
-              reinterpret_cast<uintptr_t>(v.data_ptr()) % 32 == 0,
+              reinterpret_cast<uintptr_t>(v.data_ptr()) % 32 == 0 &&
+              reinterpret_cast<uintptr_t>(route.data_ptr()) % 32 == 0,
               "append_summary requires 32-byte aligned K/V rows");
+  const int heads = k.size(1);
   TORCH_CHECK(storage.scalar_type() == at::kByte && storage.stride(1) == 1 &&
-              storage.size(1) >= kPage * 576 && storage.stride(0) % 8 == 0 &&
+              storage.size(1) >= kPage * 144 * heads &&
+              storage.stride(0) % 8 == 0 &&
               routing.scalar_type() == at::kByte && routing.stride(1) == 1 &&
               routing.size(1) >= kPage * 72 && routing.stride(0) % 8 == 0 &&
               routing.size(0) == storage.size(0));
@@ -217,7 +239,8 @@ void append_summary(torch::Tensor k, torch::Tensor v, torch::Tensor slots,
   auto s = at::cuda::getCurrentCUDAStream();
   append_summary_kernel<<<grid, 128, 0, s>>>(
       (nv_bfloat16 *)k.data_ptr(), (nv_bfloat16 *)v.data_ptr(),
-      slots.data_ptr<int64_t>(), rows, k.stride(0), v.stride(0),
+      (nv_bfloat16 *)route.data_ptr(), slots.data_ptr<int64_t>(), rows, heads,
+      k.stride(0), v.stride(0), route.stride(0),
       storage.data_ptr<unsigned char>(), storage.stride(0),
       routing.data_ptr<unsigned char>(), routing.stride(0),
       mean.data_ptr<unsigned char>(), (unsigned char *)scales.data_ptr(),

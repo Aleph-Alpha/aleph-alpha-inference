@@ -97,8 +97,15 @@ sparse layers keep their 4-bit format either way.
 
 The plugin sets the vLLM options Bienenelfe 1.1 depends on: 128-token KV cache
 blocks, a BF16 KV cache and FlashAttention 4. It rejects other block sizes
-and attention backends. Bienenelfe 1.1 requires a tensor parallel size of 1; data
-and expert parallelism work.
+and attention backends. Bienenelfe 1.1 serves with a tensor parallel size of 1 or
+2 (`--tensor-parallel-size 2`); data and expert parallelism work.
+
+With a tensor parallel size of 2, each GPU keeps the keys and values of its
+own two of the four key/value heads. The sparse layers select the tokens they
+attend to with the queries and keys of the first key/value head, so both GPUs
+compute those and select the same tokens. This needs the attention
+projections of the checkpoint to be unquantized, as they are in
+`Aleph-Alpha/Bienenelfe-1.1`.
 
 vLLM's prefix caching is off by default for Bienenelfe 1.1, since it pays off
 only for very long shared prefixes. Turn it on with

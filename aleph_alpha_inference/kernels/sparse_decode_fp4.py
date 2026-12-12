@@ -2,12 +2,12 @@
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
 """Register-fragment sparse decode over paged NVFP4 KV.
 
-One CTA owns a (request row, token split) pair and its four warps own the four
-KV heads. Per 32-token step the CTA gathers each token's 256-byte K and V rows
-(all four heads) and their scales with 16-byte cp.async copies, 16 lanes per
-row, into a swizzled shared ring (L2 evict-first: the KV stream is not
-reused). Each warp then dequantises its head straight into mma.sync m16n8k16
-B fragments:
+One CTA owns a (request row, token split) pair and its warps own the KV heads
+of this tensor-parallel rank: four, or two at TP 2. Per 32-token step the CTA
+gathers each token's K and V rows (64 bytes per head, all heads) and their
+scales with 16-byte cp.async copies, one lane per chunk, into a swizzled
+shared ring (L2 evict-first: the KV stream is not reused). Each warp then
+dequantises its head straight into mma.sync m16n8k16 B fragments:
 
 - QK^T: the head dimension is permuted (consistently for Q and K) so that each
   thread's K fragment is one contiguous 16-byte run of its token. The same
@@ -51,12 +51,44 @@ MIN_BLOCKS = 3
 # edge.
 UNROLL = 2
 NEG_INF = Float32(-float("inf"))
-# A stage holds STEP tokens of all four KV heads: K rows (256 B), V rows, then
-# 32 bytes of K scales and of V scales per token.
-V_BASE = STEP * 256
-KS_BASE = 2 * STEP * 256
-VS_BASE = KS_BASE + STEP * 32
-STAGE_BYTES = VS_BASE + STEP * 32
+
+
+class StageLayout:
+    """Byte offsets within a ring stage of STEP tokens of `heads` KV heads: K
+    rows (64 bytes per head), V rows, then 8 bytes per head of K scales and of
+    V scales per token.
+
+    The swizzles (as in nvfp4_attention.cu) keep the row copies and every
+    fragment read free of bank conflicts with four heads.
+    """
+
+    def __init__(self, heads):
+        if heads not in (2, 4):
+            # A token's scales are copied in 16-byte units.
+            raise ValueError(f"Sparse decode requires 2 or 4 KV heads, got {heads}")
+        self.heads = heads
+        self.row = 64 * heads
+        # 16-byte chunks of a row, and 16-byte units of a token's scales.
+        self.chunks = 4 * heads
+        self.scale_units = heads // 2
+        self.v_base = STEP * self.row
+        self.ks_base = 2 * STEP * self.row
+        self.vs_base = self.ks_base + STEP * 8 * heads
+        self.bytes = self.vs_base + STEP * 8 * heads
+
+    def k_offset(self, token, chunk):
+        """Rows 2m and 2m + 1, read together, sit in opposite bank halves."""
+        return self.row * token + 16 * (chunk ^ ((token & 1) << 2))
+
+    def v_offset(self, token, chunk):
+        """Rows 2t (t = 0..3), read together, take distinct 32-byte bank quarters."""
+        return self.v_base + self.row * token + 16 * (chunk ^ (((token >> 1) & 3) << 1))
+
+    def scale_offset(self, token, byte):
+        """With four heads, rows r and r + 4 swap 16-byte halves."""
+        if self.heads == 4:
+            return 32 * token + (byte ^ (((token >> 2) & 1) << 4))
+        return 16 * token + byte
 
 
 @dsl_user_op
@@ -94,34 +126,23 @@ def cp_async_hint(dst, src, policy: Int64, *, loc=None, ip=None):
     )
 
 
-# Swizzles (as in nvfp4_attention.cu) keep the 16-lane row copies and every
-# fragment read free of bank conflicts.
-def k_offset(token, chunk):
-    """Rows 2m and 2m + 1, read together, sit in opposite bank halves."""
-    return 256 * token + 16 * (chunk ^ ((token & 1) << 2))
-
-
-def v_offset(token, chunk):
-    """Rows 2t (t = 0..3), read together, take distinct 32-byte bank quarters."""
-    return V_BASE + 256 * token + 16 * (chunk ^ (((token >> 1) & 3) << 1))
-
-
-def scale_offset(token, byte):
-    """Rows r and r + 4 swap 16-byte halves."""
-    return 32 * token + (byte ^ (((token >> 2) & 1) << 4))
-
-
 class SparseDecodeFP4Split:
     """Attention of each decode row over `total` routed tokens, in `splits`
     token ranges per row.
 
     With one split the kernel writes the BF16 output. Otherwise it writes FP32
     partial outputs and their (max, sum) reductions for `SplitCombine`.
+
+    `heads` is the number of KV heads in the cache, 2 or 4; each has twelve
+    query heads.
     """
 
-    def __init__(self, total):
+    def __init__(self, total, heads=4):
         self.total = total
         self.map_tokens = (total + STEP - 1) // STEP * STEP
+        self.heads = heads
+        self.stage = StageLayout(heads)
+        self.threads = 32 * heads
 
     @cute.jit
     def __call__(
@@ -141,12 +162,12 @@ class SparseDecodeFP4Split:
         splits: Int32,
         stream: cuda.CUstream,
     ):
-        smem = self.map_tokens * 4 + STAGES * STAGE_BYTES + 4 * 4096 + 512
+        smem = self.map_tokens * 4 + STAGES * self.stage.bytes + self.heads * 4096 + 512
         self.kernel(
             q, k, v, ks, vs, table, route, used, req, partial, reductions, out, splits
         ).launch(
             grid=(splits, q.shape[0], 1),
-            block=(128, 1, 1),
+            block=(self.threads, 1, 1),
             smem=smem,
             stream=stream,
             min_blocks_per_mp=MIN_BLOCKS,
@@ -183,11 +204,11 @@ class SparseDecodeFP4Split:
         )
         ring = sm.allocate_tensor(
             cutlass.Uint8,
-            cute.make_layout((STAGES * STAGE_BYTES,)),
+            cute.make_layout((STAGES * self.stage.bytes,)),
             byte_alignment=128,
         )
         q_words = sm.allocate_tensor(
-            Uint32, cute.make_layout((4 * 1024,)), byte_alignment=16
+            Uint32, cute.make_layout((self.heads * 1024,)), byte_alignment=16
         )
 
         count = used[row]
@@ -200,7 +221,7 @@ class SparseDecodeFP4Split:
 
         # Physical token ids of this split; masked tokens read live token 0.
         request = req[row]
-        for i in cutlass.range(tid, steps * STEP, 128, unroll=1):
+        for i in cutlass.range(tid, steps * STEP, self.threads, unroll=1):
             n = lo + i
             key = Int32(0)
             if n < limit:
@@ -273,7 +294,7 @@ class SparseDecodeFP4Split:
                     k, v, ks, vs, token_map, ring, ahead, ahead % STAGES, tid, policy
                 )
             cute.arch.cp_async_commit_group()
-            stage = (step % STAGES) * STAGE_BYTES
+            stage = (step % STAGES) * self.stage.bytes
             self.compute(
                 ring,
                 stage,
@@ -298,13 +319,16 @@ class SparseDecodeFP4Split:
 
     @cute.jit
     def issue(self, k, v, ks, vs, token_map, ring, step, slot, tid, policy):
-        """All 128 threads gather one stage: 16 lanes per 256-byte K or V row."""
-        stage = slot * STAGE_BYTES
+        """All threads gather one stage: one lane per 16-byte chunk of a K or V
+        row (16 lanes per 256-byte row of four heads)."""
+        layout = self.stage
+        stage = slot * layout.bytes
         page_size = k.shape[1]
         lane = tid % 32
-        chunk = lane % 16
+        chunk = lane % layout.chunks
         for j in cutlass.range_constexpr(4):
-            token = 8 * j + 2 * (tid // 32) + lane // 16
+            # The warps gather tokens 8j .. 8j + 7.
+            token = 8 * j + (8 // self.heads) * (tid // 32) + lane // layout.chunks
             phys = token_map[step * STEP + token]
             page = Int64(phys // Uint32(page_size))
             slot_id = phys % Uint32(page_size)
@@ -316,28 +340,34 @@ class SparseDecodeFP4Split:
                     + slot_id * data.stride[1]
                     + chunk * 16
                 )
-                offset = v_offset(token, chunk) if kind else k_offset(token, chunk)
+                offset = (
+                    layout.v_offset(token, chunk)
+                    if kind
+                    else layout.k_offset(token, chunk)
+                )
                 cp_async_hint(
                     ring.iterator + cute.assume(stage + offset, divby=16),
                     src,
                     policy,
                 )
-        # Scales: threads 0-63 copy K scales, 64-127 V scales, 16 bytes each.
-        token = tid % 64 // 2
-        half = tid % 2
+        # Scales: the first half of the threads copy K scales, the others V
+        # scales, 16 bytes each.
+        units = layout.scale_units
+        token = tid // units % STEP
+        half = tid % units
         phys = token_map[step * STEP + token]
         page = Int64(phys // Uint32(page_size))
         slot_id = phys % Uint32(page_size)
-        offset = stage + scale_offset(token, 16 * half)
-        if tid < 64:
+        offset = stage + layout.scale_offset(token, 16 * half)
+        if tid < STEP * units:
             cp_async_hint(
-                ring.iterator + cute.assume(KS_BASE + offset, divby=16),
+                ring.iterator + cute.assume(layout.ks_base + offset, divby=16),
                 ks.iterator + page * ks.stride[0] + slot_id * ks.stride[1] + 16 * half,
                 policy,
             )
         else:
             cp_async_hint(
-                ring.iterator + cute.assume(VS_BASE + offset, divby=16),
+                ring.iterator + cute.assume(layout.vs_base + offset, divby=16),
                 vs.iterator + page * vs.stride[0] + slot_id * vs.stride[1] + 16 * half,
                 policy,
             )
@@ -346,6 +376,7 @@ class SparseDecodeFP4Split:
     def compute(  # noqa: C901, PLR0912, PLR0915 -- unrolled GPU step
         self, ring, stage, q_words, head, lane, acc, stats, first, limit, g, t
     ):
+        layout = self.stage
         words = cute.recast_ptr(ring.iterator, dtype=Uint32)
         # QK^T: four independent n-block accumulation chains, interleaved.
         raw = cute.make_rmem_tensor((4, 4), Uint32)
@@ -357,7 +388,7 @@ class SparseDecodeFP4Split:
                 cute.make_tensor(
                     words
                     + cute.assume(
-                        (stage + k_offset(token, 4 * head + t)) // 4, divby=4
+                        (stage + layout.k_offset(token, 4 * head + t)) // 4, divby=4
                     ),
                     cute.make_layout((4,)),
                 ),
@@ -369,7 +400,10 @@ class SparseDecodeFP4Split:
                 cute.recast_ptr(
                     ring.iterator
                     + cute.assume(
-                        stage + KS_BASE + scale_offset(token, 8 * head + 2 * t), divby=2
+                        stage
+                        + layout.ks_base
+                        + layout.scale_offset(token, 8 * head + 2 * t),
+                        divby=2,
                     ),
                     dtype=cutlass.Uint16,
                 ),
@@ -458,7 +492,11 @@ class SparseDecodeFP4Split:
                     cute.make_tensor(
                         words
                         + cute.assume(
-                            (stage + v_offset(token, 4 * head + g // 2) + 8 * (g % 2))
+                            (
+                                stage
+                                + layout.v_offset(token, 4 * head + g // 2)
+                                + 8 * (g % 2)
+                            )
                             // 4,
                             divby=2,
                         ),
@@ -472,8 +510,8 @@ class SparseDecodeFP4Split:
                     cute.make_tensor(
                         ring.iterator
                         + stage
-                        + VS_BASE
-                        + scale_offset(token, 8 * head + g),
+                        + layout.vs_base
+                        + layout.scale_offset(token, 8 * head + g),
                         cute.make_layout((1,)),
                     )[0]
                 )
@@ -563,7 +601,11 @@ class SparseDecodeFP4Split:
 
 
 class SplitCombine:
-    """Merge up to 64 run-time split partials of `SparseDecodeFP4Split` into BF16."""
+    """Merge up to 64 run-time split partials of `SparseDecodeFP4Split` into
+    BF16, for `heads` KV heads of twelve query heads each."""
+
+    def __init__(self, heads=4):
+        self.heads = heads
 
     @cute.jit
     def __call__(
@@ -575,7 +617,9 @@ class SplitCombine:
         stream: cuda.CUstream,
     ):
         self.kernel(partial, reductions, out, splits).launch(
-            grid=(out.shape[0] * 12, 1, 1), block=(128, 1, 1), stream=stream
+            grid=(out.shape[0] * 3 * self.heads, 1, 1),
+            block=(128, 1, 1),
+            stream=stream,
         )
 
     @cute.kernel
@@ -589,8 +633,8 @@ class SplitCombine:
         tid, _, _ = cute.arch.thread_idx()
         bid, _, _ = cute.arch.block_idx()
         h = bid * 4 + tid // 32
-        row = h // 48
-        head = h % 48
+        row = h // (12 * self.heads)
+        head = h % (12 * self.heads)
         qh = head % 12
         kv = head // 12
         lane = tid % 32

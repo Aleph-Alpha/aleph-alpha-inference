@@ -42,7 +42,7 @@ def _planned_caches(monkeypatch, blocks):
         ),
         scheduler_config=SimpleNamespace(max_num_seqs=1, max_num_batched_tokens=1),
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=None),
-        parallel_config=SimpleNamespace(use_ubatching=False),
+        parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
         cache_config=SimpleNamespace(
             block_size=PAGE,
             get_resolved_kv_cache_layout=lambda: KVCacheLayout.BLHNC,

@@ -142,8 +142,9 @@ def union_tiles(route, used, span, workspace):
 def union_attention(q, k, v, tiles, *, out=None):
     """FA4 over the union `tiles` (from `union_tiles`) of one request's rows.
 
-    `q`: [rows, 48, 128]; `k`, `v`: the request's context [tokens, 1, 4, 128].
-    Rows of spilled tiles are not written (FA4 attends `qrows` per tile).
+    `q`: [rows, 12 * heads, 128] for the `heads` KV heads of `k` and `v`, the
+    request's context [tokens, 1, heads, 128]. Rows of spilled tiles are not
+    written (FA4 attends `qrows` per tile).
     """
     from vllm.vllm_flash_attn.cute.interface import _flash_attn_fwd
 
@@ -177,9 +178,9 @@ def union_attention(q, k, v, tiles, *, out=None):
 
 
 @lru_cache(None)
-def warm_up(device):
+def warm_up(device, heads=4):
     """Compile FA4's two union executables (its varlen scheduler switches at
-    256 tiles) before serving, on throwaway inputs."""
+    256 tiles) for `heads` KV heads before serving, on throwaway inputs."""
     from vllm.vllm_flash_attn.cute.interface import BIN_BATCH_SEARCH_THRESH
 
     native()
@@ -188,8 +189,8 @@ def warm_up(device):
         span = 1024
         route = torch.arange(64, device=device, dtype=torch.int32)[None].repeat(rows, 1)
         used = torch.full((rows,), 64, device=device, dtype=torch.int32)
-        q = torch.zeros(rows, 48, 128, device=device, dtype=torch.bfloat16)
-        kv = torch.zeros(2, span, 1, 4, 128, device=device, dtype=torch.bfloat16)
+        q = torch.zeros(rows, 12 * heads, 128, device=device, dtype=torch.bfloat16)
+        kv = torch.zeros(2, span, 1, heads, 128, device=device, dtype=torch.bfloat16)
         workspace = union_workspace(rows, device)
         union_attention(q, kv[0], kv[1], union_tiles(route, used, span, workspace))
     torch.cuda.synchronize(device)
