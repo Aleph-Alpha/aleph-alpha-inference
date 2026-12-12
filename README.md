@@ -7,7 +7,9 @@ models. It adds:
 |---|---|---|---|
 | [Bienenelfe 1](https://huggingface.co/Aleph-Alpha/Bienenelfe-1) | `Bienenelfe1ForCausalLM` | `bienenelfe1` | `bienenelfe1` |
 | [Bienenelfe 1.1](https://huggingface.co/Aleph-Alpha/Bienenelfe-1.1) | `Bienenelfe1_1ForCausalLM` | `bienenelfe1` | `bienenelfe1` |
+| [Bienenelfe Mini](https://huggingface.co/Aleph-Alpha/Bienenelfe-Mini) | `Bienenelfe1ForCausalLM` | `bienenelfe1` | `bienenelfe1` |
 
+Bienenelfe Mini has the architecture of Bienenelfe 1 at a smaller width.
 Bienenelfe 1.1 is Bienenelfe 1 with sparse attention: its full-attention layers
 attend over a selection of the context. The plugin brings the kernels for it,
 a bounded-replay sliding-window KV cache and the serving defaults it needs.
@@ -38,7 +40,7 @@ with its dependencies there.
 ### Requirements of Bienenelfe 1.1
 
 Bienenelfe 1.1 runs on NVIDIA GPUs with compute capability 10.x (e.g. B200) or
-9.0 (H100). Bienenelfe 1 runs wherever vLLM does.
+9.0 (H100). Bienenelfe 1 and Bienenelfe Mini run wherever vLLM does.
 
 Some of its kernels are CUDA C++ extensions that compile on first use, which
 takes a few minutes. They need a C++20 compiler and a CUDA 13 toolkit with
@@ -79,7 +81,8 @@ vllm serve Aleph-Alpha/Bienenelfe-1 \
 ```
 
 For the BF16 weights, serve `Aleph-Alpha/Bienenelfe-1-BF16` and drop
-`--kv-cache-dtype fp8`.
+`--kv-cache-dtype fp8`. Bienenelfe Mini is served the same way, as
+`Aleph-Alpha/Bienenelfe-Mini`, with a tensor parallel size of 1.
 
 Bienenelfe 1.1 is served the same way, without `--kv-cache-dtype`: its sparse
 layers keep their keys and values in their own 4-bit format.
