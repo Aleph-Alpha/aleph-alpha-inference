@@ -6,7 +6,7 @@ On B200, vLLM serves unquantized BF16 MoE with FlashInfer's
 `cutlass_fused_moe`. By default it adds up each token's top-k expert outputs
 in a fused epilogue with atomics, so the same request gives different logprobs
 from run to run (vLLM issue 54945). Passing `use_fused_finalize=False` makes
-FlashInfer add them in a fixed order. vLLM 0.33 does not pass the option, so
+FlashInfer add them in a fixed order. vLLM 0.35 does not pass the option, so
 this module wraps the function vLLM calls.
 
 On Bienenelfe 1 sparse on one B200, the unfused finalize cost 0 to 4% of offline
@@ -37,7 +37,7 @@ logger = init_logger(f"vllm.{__name__}")
 # "1" (default) passes `use_fused_finalize=False`, "0" keeps vLLM's call.
 MODE_ENV = "BIENENELFE_VLLM_DETERMINISTIC_MOE"
 MODES = ("0", "1")
-SUPPORTED_VLLM_VERSION = "0.33."
+SUPPORTED_VLLM_VERSION = "0.35."
 
 
 def install_deterministic_moe_finalize(mode: str | None = None) -> bool:

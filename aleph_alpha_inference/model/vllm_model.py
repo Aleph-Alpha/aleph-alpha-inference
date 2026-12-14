@@ -434,6 +434,12 @@ class Bienenelfe1_1ForCausalLM(Bienenelfe1ForCausalLM):  # noqa: N801
 
         loaded = super().load_weights(checkpoint())
         for name, module in sparse.items():
+            # Sparse CPT exports also omit a borrower's K and V projections, and
+            # vLLM rejects a stacked weight that got only some of its shards
+            # (vllm-project/vllm#63752). A borrower reads only its query rows.
+            if module.share_kv:
+                for shards in module.qkv_proj.loaded_shard_ids.values():
+                    shards.update(("k", "v"))
             projection = module.route_proj
             if projection is None:
                 continue

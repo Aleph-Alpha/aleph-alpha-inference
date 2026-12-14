@@ -64,8 +64,6 @@ def _configure_replay(config: VllmConfig, layout: SparseCheckpointLayout) -> Non
         raise ValueError(
             "Bienenelfe bounded replay does not support speculative decoding"
         )
-    if not config.use_v2_model_runner:
-        raise ValueError("Bienenelfe bounded replay requires the V2 model runner")
     layout = replay_layout(config.model_config.hf_text_config)
     compilation = config.compilation_config
     if compilation.decoder_replay_trim_threshold <= layout.decoder_window:

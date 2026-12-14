@@ -7,31 +7,27 @@ import torch
 
 from vllm.v1.core.block_pool import BlockPool
 from vllm.v1.core.single_type_kv_cache_manager import (
-    get_manager_for_kv_cache_spec,
+    create_single_type_manager,
     SlidingWindowManager,
 )
-from vllm.v1.kv_cache_interface import SlidingWindowSpec
-from aleph_alpha_inference.model.vllm_replay import (
-    BoundedReplaySWAManager,
-    BoundedReplaySWASpec,
-    register_bounded_replay_spec,
-)
+from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheGroup
+from aleph_alpha_inference.model.vllm_replay import BoundedReplaySWAManager
 
 BLOCK, WINDOW, REPLAY = 128, 513, 20480
 
 
-def manager(spec_cls, **kwargs):
-    spec = spec_cls(
-        block_size=BLOCK,
-        num_kv_heads=4,
-        head_size=128,
-        dtype=torch.bfloat16,
-        sliding_window=WINDOW,
-        **kwargs,
+def group(manager_cls, **params):
+    spec = AttentionSpec(
+        block_size=BLOCK, num_kv_heads=4, head_size=128, dtype=torch.bfloat16
     )
+    layer = manager_cls.layer_config(spec, sliding_window=WINDOW, **params)
+    return KVCacheGroup.from_layers({"layer": layer})
+
+
+def manager(manager_cls, **params):
     pool = BlockPool(4096, enable_caching=True, hash_block_size=BLOCK)
-    return get_manager_for_kv_cache_spec(
-        spec,
+    return create_single_type_manager(
+        group(manager_cls, **params),
         max_in_flight_tokens=32768,
         max_model_len=65536,
         block_pool=pool,
@@ -41,19 +37,20 @@ def manager(spec_cls, **kwargs):
     )
 
 
-def test_spec_opts_out_of_prefix_caching():
-    register_bounded_replay_spec()
-    replay = manager(BoundedReplaySWASpec, replay_tokens=REPLAY)
-    assert type(replay) is BoundedReplaySWAManager
-    assert not replay.kv_cache_spec.prefix_cacheable
-    assert replay.kv_cache_spec.prefix_replay_tokens == REPLAY
-    assert type(manager(SlidingWindowSpec)) is SlidingWindowManager
+def test_group_opts_out_of_prefix_caching():
+    replay = group(BoundedReplaySWAManager, replay_tokens=REPLAY)
+    assert type(manager(BoundedReplaySWAManager, replay_tokens=REPLAY)) is (
+        BoundedReplaySWAManager
+    )
+    assert not replay.prefix_cacheable
+    assert replay.prefix_replay_tokens == REPLAY
+    plain = group(SlidingWindowManager)
+    assert plain.prefix_cacheable and plain.prefix_replay_tokens == 0
 
 
 @pytest.mark.parametrize("hit", [REPLAY + BLOCK, 3 * REPLAY])
 def test_hit_retires_only_blocks_below_the_replay_window(hit):
-    register_bounded_replay_spec()
-    replay = manager(BoundedReplaySWASpec, replay_tokens=REPLAY)
+    replay = manager(BoundedReplaySWAManager, replay_tokens=REPLAY)
     # The replay recomputes [hit - REPLAY, hit) and reads W - 1 keys below it.
     num_tokens = hit + 64
     count = replay.get_num_blocks_to_allocate("r", num_tokens, [], hit, hit, num_tokens)

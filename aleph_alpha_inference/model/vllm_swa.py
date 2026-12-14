@@ -7,7 +7,7 @@ Prefills honor SWA bounded replay: no query reads window KV below its request's
 replay start (`replay_start`, see vllm_replay.py), which nothing has written.
 """
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 import cutlass.cute as cute
 import torch
@@ -27,7 +27,7 @@ from aleph_alpha_inference.model.replay_cache import (
     clear_boundary,
     replay_cache_alignment,
 )
-from aleph_alpha_inference.model.vllm_replay import BoundedReplaySWASpec
+from aleph_alpha_inference.model.vllm_replay import BoundedReplaySWAManager
 
 
 # Batch size above which FA4 builds a batch lookup for its tile scheduler on
@@ -200,12 +200,13 @@ class CuteSWAAttention(Attention):
 
     replay_tokens = 0
 
-    def get_kv_cache_spec(self, vllm_config):
-        spec = super().get_kv_cache_spec(vllm_config)
+    def get_kv_cache_config(self, vllm_config):
+        config = super().get_kv_cache_config(vllm_config)
         if not self.replay_tokens:
-            return spec
-        return BoundedReplaySWASpec(
-            **{f.name: getattr(spec, f.name) for f in fields(spec) if f.init},
+            return config
+        return BoundedReplaySWAManager.layer_config(
+            config.spec,
+            sliding_window=self.sliding_window,
             replay_tokens=self.replay_tokens,
         )
 

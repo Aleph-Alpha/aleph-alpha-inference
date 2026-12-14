@@ -24,17 +24,15 @@ classifiers = [
 # The lower bounds are the versions of the vllm/vllm-openai image of that vLLM
 # version, which the serving image builds on.
 dependencies = [
-    # 0.33.0 moved the KV cache interfaces the plugin uses and fixed SWA
-    # eviction (vllm-project/vllm#60767); the decode fast path checks for it.
-    "vllm>=0.33.0,<0.34.0",
+    "vllm>=0.35.0,<0.36.0",
     "torch>=2.14.0",
     "transformers>=5.16.1",
-    # Bienenelfe 1.1 sparse attention kernels. 4.0.0b34 is the first beta that
-    # accepts vLLM 0.33.0's apache-tvm-ffi 0.1.11.
-    "flash-attn-4==4.0.0b34",
+    # Bienenelfe 1.1 sparse attention kernels. Must accept apache-tvm-ffi 0.1.11,
+    # which vLLM pins.
+    "flash-attn-4==4.0.0b36",
     "nvidia-cutlass-dsl[cu13]>=4.8.0",
     "quack-kernels>=0.6.5",
-    "flashinfer-python>=0.7.2.post1",
+    "flashinfer-python>=0.7.6.post1",
 ]
 
 [project.optional-dependencies]

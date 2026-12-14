@@ -57,9 +57,5 @@ def relax_full_gc() -> bool:
 
 
 def configure_gc() -> None:
-    """Relax full collections and keep vLLM's per-request lists out of the
-    cyclic GC."""
-    from aleph_alpha_inference.model.vllm_gc_untrack import untrack_request_lists
-
+    """Relax full collections."""
     relax_full_gc()
-    untrack_request_lists()

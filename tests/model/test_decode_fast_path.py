@@ -20,22 +20,18 @@ from vllm.sampling_params import SamplingParams
 from vllm.utils.hashing import sha256
 from vllm.v1.core.kv_cache_manager import KVCacheManager
 from vllm.v1.core.kv_cache_utils import get_request_block_hasher, init_none_hash
-from vllm.v1.kv_cache_interface import (
-    ChunkedLocalAttentionSpec,
-    FullAttentionSpec,
-    KVCacheConfig,
-    KVCacheGroupSpec,
-    SlidingWindowSpec,
+from vllm.v1.core.single_type_kv_cache_manager import (
+    ChunkedLocalAttentionManager,
+    FullAttentionManager,
+    SlidingWindowManager,
 )
+from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheConfig, KVCacheGroup
 from vllm.v1.request import Request, RequestStatus
 from aleph_alpha_inference.model.vllm_decode_fast_path import (
     install_decode_fast_path,
     SUPPORTED_VLLM_VERSION,
 )
-from aleph_alpha_inference.model.vllm_replay import (
-    BoundedReplaySWASpec,
-    register_bounded_replay_spec,
-)
+from aleph_alpha_inference.model.vllm_replay import BoundedReplaySWAManager
 
 HASH_BLOCK = 16
 MAX_MODEL_LEN = 4096
@@ -73,49 +69,46 @@ def test_fast_path_installs_on_the_locked_vllm():
     assert "_bienenelfe_fast_path_mode" in vars(FastKVCacheManager)
 
 
-def attention(spec_cls, block_size, **kwargs):
-    return spec_cls(
-        block_size=block_size,
-        num_kv_heads=1,
-        head_size=64,
-        dtype=torch.bfloat16,
-        **kwargs,
+def attention(manager_cls, block_size, **params):
+    spec = AttentionSpec(
+        block_size=block_size, num_kv_heads=1, head_size=64, dtype=torch.bfloat16
     )
+    return manager_cls.layer_config(spec, **params)
 
 
 def sliding_window_groups():
     """Full attention and plain SWA groups of different block sizes and windows."""
     return [
-        attention(FullAttentionSpec, 64),
-        attention(SlidingWindowSpec, 32, sliding_window=70),
-        attention(SlidingWindowSpec, 16, sliding_window=17),
-        attention(SlidingWindowSpec, 48, sliding_window=100),
+        attention(FullAttentionManager, 64),
+        attention(SlidingWindowManager, 32, sliding_window=70),
+        attention(SlidingWindowManager, 16, sliding_window=17),
+        attention(SlidingWindowManager, 48, sliding_window=100),
     ]
 
 
 def bounded_replay_groups():
     """Bienenelfe's layout: full attention plus SWA groups with bounded replay."""
     return [
-        attention(FullAttentionSpec, 64),
-        attention(BoundedReplaySWASpec, 32, sliding_window=65, replay_tokens=129),
-        attention(BoundedReplaySWASpec, 16, sliding_window=65, replay_tokens=129),
+        attention(FullAttentionManager, 64),
+        attention(BoundedReplaySWAManager, 32, sliding_window=65, replay_tokens=129),
+        attention(BoundedReplaySWAManager, 16, sliding_window=65, replay_tokens=129),
     ]
 
 
-def make_manager(manager_cls, specs, num_blocks, enable_caching):
-    register_bounded_replay_spec()
+def make_manager(manager_cls, layers, num_blocks, enable_caching):
     config = KVCacheConfig(
         num_blocks=num_blocks,
         kv_cache_tensors=[],
         kv_cache_groups=[
-            KVCacheGroupSpec([f"layer{i}"], spec) for i, spec in enumerate(specs)
+            KVCacheGroup.from_layers({f"layer{i}": layer})
+            for i, layer in enumerate(layers)
         ],
         hash_block_size=HASH_BLOCK,
     )
     return manager_cls(
         config,
         max_model_len=MAX_MODEL_LEN,
-        scheduler_block_size=math.lcm(*(spec.block_size for spec in specs)),
+        scheduler_block_size=math.lcm(*(layer.spec.block_size for layer in layers)),
         hash_block_size=HASH_BLOCK,
         enable_caching=enable_caching,
     )
@@ -152,7 +145,7 @@ class Scheduler:
         self.manager = manager
         self.replay_tokens = max(
             (
-                group.kv_cache_spec.prefix_replay_tokens
+                type(group).prefix_replay_tokens(group.manager_config)
                 for group in manager.coordinator.single_type_managers
             ),
             default=0,
@@ -335,13 +328,15 @@ def test_fast_path_matches_stock_manager(groups, enable_caching, lag, num_blocks
 
 
 def test_unsupported_manager_keeps_stock_behavior():
-    specs = [
-        attention(FullAttentionSpec, 32),
-        attention(ChunkedLocalAttentionSpec, 32, attention_chunk_size=64),
+    layers = [
+        attention(FullAttentionManager, 32),
+        attention(ChunkedLocalAttentionManager, 32, attention_chunk_size=64),
     ]
     requests = make_requests(seed=0, num_requests=4)
-    stock = Scheduler(make_manager(StockKVCacheManager, specs, 2000, True), requests, 1)
-    fast_manager = make_manager(FastKVCacheManager, specs, 2000, True)
+    stock = Scheduler(
+        make_manager(StockKVCacheManager, layers, 2000, True), requests, 1
+    )
+    fast_manager = make_manager(FastKVCacheManager, layers, 2000, True)
     calls = count_skips(fast_manager)
     fast = Scheduler(fast_manager, requests, 1)
     assert fast.run() == stock.run()

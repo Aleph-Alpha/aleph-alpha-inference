@@ -25,7 +25,7 @@ from vllm.v1.core.kv_cache_planning import (
 )
 from vllm.v1.core.kv_cache_utils import get_max_concurrency_for_kv_cache_config
 from vllm.v1.kv_cache_interface import KVCacheLayout
-from vllm.v1.worker.gpu.attn_utils import get_kv_cache_spec
+from vllm.v1.worker.gpu.attn_utils import get_kv_cache_layer_configs
 from aleph_alpha_inference import register
 from aleph_alpha_inference.kernels.vllm_backend import serving_backend
 from aleph_alpha_inference.model.vllm_model import sparse_attention
@@ -146,12 +146,14 @@ def plan(tmp_path, monkeypatch, connector_layout=None, max_model_len=266240):
     )
     with set_current_vllm_config(config):
         backends = attention_layers(config)
-        specs = get_kv_cache_spec(config)
+        layer_configs = get_kv_cache_layer_configs(config)
         supported = [layout.name for layout in get_supported_kv_cache_layouts(backends)]
-        layout = resolve_kv_cache_layout(config, [supported], specs.values())
-        groups = get_global_kv_cache_groups(config, [specs])
-        (planned,) = get_kv_cache_configs(config, [specs], [AVAILABLE_MEMORY], groups)
-    return layout, specs, planned, config
+        layout = resolve_kv_cache_layout(config, [supported], layer_configs.values())
+        groups = get_global_kv_cache_groups(config, [layer_configs])
+        (planned,) = get_kv_cache_configs(
+            config, [layer_configs], [AVAILABLE_MEMORY], groups
+        )
+    return layout, layer_configs, planned, config
 
 
 OWNERS = sorted(set(KV_SOURCES.values()))
@@ -166,9 +168,9 @@ def expected_swa_groups():
 @pytest.mark.parametrize("connector_layout", [None, "HND"])
 def test_production_kv_cache_plan(tmp_path, monkeypatch, connector_layout):
     # A connector preferring a layer-outer layout (NIXL: HND) cannot unpack it.
-    layout, specs, planned, _ = plan(tmp_path, monkeypatch, connector_layout)
+    layout, layer_configs, planned, _ = plan(tmp_path, monkeypatch, connector_layout)
     assert layout is KVCacheLayout.BLHNC
-    assert {n: s.page_size_bytes for n, s in specs.items()} == {
+    assert {n: c.spec.page_size_bytes for n, c in layer_configs.items()} == {
         name(n): SWA_PAGE for n in range(1, NUM_LAYERS + 1) if n not in GLOBAL
     } | {name(n): OWNER_PAGE for n in OWNERS}
     assert planned.num_blocks == NUM_BLOCKS
@@ -235,7 +237,7 @@ def test_consumer_owns_no_cache_and_splits_compiled_graphs(tmp_path, mode):
         tmp_path, {"mode": mode, "cudagraph_mode": "FULL_AND_PIECEWISE"}
     )
     _, consumer = shared_pair(config)
-    assert consumer.get_kv_cache_spec(config) is None
+    assert consumer.get_kv_cache_config(config) is None
     # Compiled piecewise graphs break at the consumer like at vLLM's attention.
     assert (OP_NAME in config.compilation_config.splitting_ops) == (mode == 3)
 

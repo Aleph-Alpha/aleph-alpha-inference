@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 Aleph Alpha GmbH
 """Attention layers that read another layer's KV cache.
 
-Like DeepSeek-V4.1's KV-sharing layers, a consumer declares no KV cache spec,
+Like DeepSeek-V4.1's KV-sharing layers, a consumer declares no KV cache config,
 so vLLM plans, allocates and builds metadata only for its source. At run time
 it reads the source's cache and attention metadata from the forward context.
 """
@@ -40,7 +40,7 @@ class SharedKVAttention(Attention):
         ):
             compilation.splitting_ops.append(OP_NAME)
 
-    def get_kv_cache_spec(self, vllm_config):
+    def get_kv_cache_config(self, vllm_config):
         return None
 
     def forward(self, query, key=None, value=None):

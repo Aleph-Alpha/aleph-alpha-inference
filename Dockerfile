@@ -1,7 +1,7 @@
 # vLLM's OpenAI-compatible server with the aleph-alpha-inference plugin.
 # The release workflow builds the wheel into dist/ and passes the vLLM version
 # the package supports; the default here is only for local builds.
-ARG VLLM_VERSION=0.33.0
+ARG VLLM_VERSION=0.35.0
 FROM vllm/vllm-openai:v${VLLM_VERSION}
 
 # The native Bienenelfe 1.1 kernels are built on first use. They need a host
