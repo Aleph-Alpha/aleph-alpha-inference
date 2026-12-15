@@ -62,7 +62,6 @@ def register() -> None:
         )
         from aleph_alpha_inference.cuda_toolkit import prepare_cuda_toolkit
         from aleph_alpha_inference.model.vllm_config import Bienenelfe1SparseConfig
-        from aleph_alpha_inference.model.vllm_replay import register_bounded_replay_spec
 
         logger = init_logger(__name__)
 
@@ -102,7 +101,6 @@ def register() -> None:
 
         # Sparse block attention kernels (SM100, SM90) and a bounded-replay
         # sliding-window KV cache on top of Bienenelfe 1.
-        register_bounded_replay_spec()
         for arch in SPARSE_ARCHITECTURES:
             ModelRegistry.register_model(arch, SPARSE_MODEL)
             # vLLM runs these hooks while building the config, before it picks

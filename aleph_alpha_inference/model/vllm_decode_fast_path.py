@@ -21,6 +21,7 @@ import vllm
 from vllm.logger import init_logger
 from vllm.v1.core.kv_cache_manager import KVCacheManager
 from vllm.v1.core.single_type_kv_cache_manager import (
+    DFlashSlidingWindowManager,
     FullAttentionManager,
     SlidingWindowManager,
 )
@@ -34,7 +35,7 @@ logger = init_logger(f"vllm.{__name__}")
 # real call anyway and asserts that skipping it would have changed nothing.
 MODE_ENV = "BIENENELFE_VLLM_DECODE_FAST_PATH"
 MODES = ("0", "1", "check")
-SUPPORTED_VLLM_VERSION = "0.33."
+SUPPORTED_VLLM_VERSION = "0.35."
 # The wrapper passes these on by position, so it must match vLLM's order.
 ALLOCATE_SLOTS_PARAMETERS = (
     "self",
@@ -206,19 +207,19 @@ def _supported(manager, mode) -> bool:
     if supported is not None:
         return supported
     groups = manager.coordinator.single_type_managers
-    # Subclasses of FullAttentionManager (sink, R-SWA, HiSparse) change blocks
-    # outside the boundaries below; BoundedReplaySWAManager only changes how a
-    # prefix hit is admitted.
-    # Multi-module MTP and EAGLE cache a prefix that trails the computed tokens
-    # by a few tokens, which the cache boundary below does not track.
+    # Subclasses of FullAttentionManager (sink, R-SWA, HiSparse) and the
+    # DFlash drafter's sliding window change blocks outside the boundaries
+    # below; BoundedReplaySWAManager only changes how a prefix hit is admitted.
     supported = (
         all(
             type(group) is FullAttentionManager
-            or isinstance(group, SlidingWindowManager)
+            or (
+                isinstance(group, SlidingWindowManager)
+                and not isinstance(group, DFlashSlidingWindowManager)
+            )
             for group in groups
         )
-        and not manager.use_eagle
-        and manager.coordinator.num_reprefillable_tokens == 0
+        and manager.block_pool.num_hash_lookahead_tokens == 0
     )
     names = sorted({type(group).__name__ for group in groups})
     if supported:
@@ -240,10 +241,9 @@ def _supported(manager, mode) -> bool:
     else:
         logger.warning(
             "Bienenelfe decode fast path inactive for KV-cache managers %s "
-            "(eagle %s, reprefillable tokens %d)",
+            "(hash lookahead tokens %d)",
             names,
-            manager.use_eagle,
-            manager.coordinator.num_reprefillable_tokens,
+            manager.block_pool.num_hash_lookahead_tokens,
         )
     manager._bienenelfe_fast_path_supported = supported
     return supported

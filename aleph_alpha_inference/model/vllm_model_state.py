@@ -160,7 +160,7 @@ class Bienenelfe1ModelState(DeepseekV41ModelState, _ReplayStarts):
         self._attention_warmup_pending = True
 
     def capture_inner_cudagraphs(
-        self, input_buffers, block_tables, attn_groups, kv_cache_config
+        self, input_buffers, block_tables, attn_groups, kv_cache_config, stream=None
     ):
         # Capture is the last startup step that runs before vLLM's JIT monitor
         # and receives the attention groups, so prefill executables compile here.
@@ -188,5 +188,5 @@ class Bienenelfe1ModelState(DeepseekV41ModelState, _ReplayStarts):
                 self, prepare, input_buffers, block_tables, kv_cache_config
             )
         super().capture_inner_cudagraphs(
-            input_buffers, block_tables, attn_groups, kv_cache_config
+            input_buffers, block_tables, attn_groups, kv_cache_config, stream
         )

@@ -25,6 +25,15 @@ def test_other_gpus_are_rejected(monkeypatch, capability):
         vllm_model._require_supported_gpu()
 
 
+class _QKVLinear(nn.Linear):
+    """Stands in for vLLM's QKV projection, which records the shards each
+    parameter received during a load."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.loaded_shard_ids = {}
+
+
 class _AttentionWithoutCache(nn.Module):
     def __init__(self, *args, **kwargs):
         super().__init__()
@@ -49,7 +58,7 @@ def _model(monkeypatch):
     layers = []
     for role, name in (("indexer", "source"), ("reindexer", "consumer")):
         original = SimpleNamespace(
-            qkv_proj=nn.Linear(4, 12, bias=False),
+            qkv_proj=_QKVLinear(4, 12, bias=False),
             o_proj=nn.Linear(4, 4, bias=False),
             q_norm=nn.RMSNorm(4),
             k_norm=nn.RMSNorm(4),
@@ -306,3 +315,17 @@ def test_loader_copies_the_routing_rows(monkeypatch):
     assert_equal(attention[0].route_proj.weight, torch.cat([q[:48], k[:4]]))
     assert_equal(attention[1].route_proj.weight, q[:48])
     assert {f"model.layers.{i}.self_attn.route_proj.weight" for i in range(2)} <= loaded
+
+
+def test_borrower_kv_shards_count_as_loaded(monkeypatch):
+    model = _model(monkeypatch)
+    owner, borrower = (layer.self_attn.qkv_proj for layer in model.model.layers)
+    # A sparse export holds only the query projection of a borrower. An owner
+    # missing its K and V must still be reported.
+    owner.loaded_shard_ids["weight"] = {"q"}
+    borrower.loaded_shard_ids["weight"] = {"q"}
+    model.load_weights(
+        (name, torch.zeros_like(value)) for name, value in model.state_dict().items()
+    )
+    assert owner.loaded_shard_ids == {"weight": {"q"}}
+    assert borrower.loaded_shard_ids == {"weight": {"q", "k", "v"}}

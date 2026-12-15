@@ -9,8 +9,8 @@ import torch
 
 from vllm.v1.attention.backend import AttentionCGSupport
 from vllm.v1.kv_cache_interface import (
+    AttentionSpec,
     create_kv_cache_views,
-    FullAttentionSpec,
     KVCacheLayout,
     KVCacheTensor,
 )
@@ -42,7 +42,7 @@ def test_serving_backend_rejects_other_routing_policies(index_compression):
 def test_cache_spec_accounts_for_all_fields():
     page, bytes_per_token = 128, 660
     spec = Block8Backend.customize_spec(
-        FullAttentionSpec(
+        AttentionSpec(
             block_size=page,
             num_kv_heads=4,
             head_size=128,
@@ -108,7 +108,7 @@ def _metadata_inputs(query_length, speculative_config=None):
         model_config=SimpleNamespace(max_model_len=1048576),
         speculative_config=speculative_config,
     )
-    spec = FullAttentionSpec(
+    spec = AttentionSpec(
         block_size=128, num_kv_heads=4, head_size=128, dtype=torch.bfloat16
     )
     builder = Block8MetadataBuilder(spec, ["source"], config, torch.device("cpu"))
@@ -148,7 +148,7 @@ def test_metadata_preserves_request_table_without_query_expansion(query_length):
 def test_full_cuda_graphs_hold_single_token_decodes_only():
     # Prefill metadata holds host values that a FULL CUDA graph would freeze.
     config = SimpleNamespace(model_config=SimpleNamespace(max_model_len=1048576))
-    spec = FullAttentionSpec(
+    spec = AttentionSpec(
         block_size=128, num_kv_heads=4, head_size=128, dtype=torch.bfloat16
     )
     support = Block8MetadataBuilder.get_cudagraph_support(config, spec)
@@ -213,7 +213,7 @@ def test_tp2_pages_store_two_heads_and_the_routing_fields():
     assert SummaryCache.page_bytes(128) == (73728, 9216, 576, 512)
     # The keys a rank passes hold the routing head besides its own two.
     spec = Block8TP2Backend.customize_spec(
-        FullAttentionSpec(
+        AttentionSpec(
             block_size=128, num_kv_heads=3, head_size=128, dtype=torch.bfloat16
         )
     )

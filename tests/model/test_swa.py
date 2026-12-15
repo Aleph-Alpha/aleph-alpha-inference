@@ -8,8 +8,9 @@ import pytest
 import torch
 
 from vllm.config import VllmConfig
-from vllm.v1.kv_cache_interface import SlidingWindowSpec
-from aleph_alpha_inference.model.vllm_replay import BoundedReplaySWASpec
+from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
+from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheGroup
+from aleph_alpha_inference.model.vllm_replay import BoundedReplaySWAManager
 
 # vllm_swa imports vLLM's CuTe flash-attention, which raises at import without
 # vLLM's CUDA extensions (e.g. on the CPU-only CI runner). So every test needs
@@ -81,12 +82,8 @@ def test_decode_metadata_disables_kv_splits(query_len, num_splits):
         rswa_window=None,
         is_mm_prefix_lm=False,
     )
-    spec = SlidingWindowSpec(
-        block_size=64,
-        num_kv_heads=4,
-        head_size=128,
-        dtype=torch.bfloat16,
-        sliding_window=513,
+    spec = AttentionSpec(
+        block_size=64, num_kv_heads=4, head_size=128, dtype=torch.bfloat16
     )
     builder = CuteSWAMetadataBuilder(spec, [], config, torch.device("cuda"))
     batch = 4
@@ -109,7 +106,7 @@ def test_decode_metadata_disables_kv_splits(query_len, num_splits):
     assert metadata.max_num_splits == num_splits
 
 
-def test_install_uses_native_attention_registration_and_cache_spec():
+def test_install_uses_native_attention_registration_and_cache_config():
     from vllm.config import set_current_vllm_config
     from vllm.model_executor.layers.attention import Attention
     from vllm.v1.attention.backends.flash_attn import FlashAttentionBackend
@@ -152,11 +149,15 @@ def test_install_uses_native_attention_registration_and_cache_spec():
         assert isinstance(installed.impl, CuteSWAImpl)
         assert installed.impl.scale == original.impl.scale
         assert config.compilation_config.static_forward_context["swa"] is installed
-        spec = installed.get_kv_cache_spec(config)
-        assert isinstance(spec, BoundedReplaySWASpec)
-        assert spec.block_size == 64 and spec.sliding_window == 513
-        assert not spec.prefix_cacheable and spec.prefix_replay_tokens == 20480
+        layer = installed.get_kv_cache_config(config)
+        assert layer.manager_cls is BoundedReplaySWAManager
+        assert layer.spec.block_size == 64
+        assert layer.manager_config.params.sliding_window == 513
+        group = KVCacheGroup.from_layers({"swa": layer})
+        assert not group.prefix_cacheable and group.prefix_replay_tokens == 20480
         installed.replay_tokens = 0
-        assert type(installed.get_kv_cache_spec(config)) is SlidingWindowSpec
+        assert installed.get_kv_cache_config(config).manager_cls is (
+            SlidingWindowManager
+        )
         assert layers[1].self_attn.attn is full
-        assert full.get_kv_cache_spec(config).block_size == 128
+        assert full.get_kv_cache_config(config).spec.block_size == 128

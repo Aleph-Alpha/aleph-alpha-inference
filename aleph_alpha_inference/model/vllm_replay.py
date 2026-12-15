@@ -16,8 +16,6 @@ from dataclasses import dataclass
 from transformers import PretrainedConfig
 from vllm.config import VllmConfig
 from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
-from vllm.v1.kv_cache_interface import SlidingWindowSpec
-from vllm.v1.kv_cache_spec_registry import KVCacheSpecRegistry
 
 from aleph_alpha_inference.kernels.sparse_layout import SparseCheckpointLayout
 
@@ -82,35 +80,31 @@ def replay_layout(hf_config: PretrainedConfig) -> ReplayLayout:
     )
 
 
-@dataclass(frozen=True, kw_only=True)
-class BoundedReplaySWASpec(SlidingWindowSpec):
-    """SWA KV kept out of prefix caching and rebuilt by replaying the hit's last
-    `replay_tokens` tokens (`Request.replay_start`)."""
-
-    replay_tokens: int
-
-    @property
-    def prefix_cacheable(self) -> bool:
-        return False
-
-    @property
-    def prefix_replay_tokens(self) -> int:
-        return self.replay_tokens
-
-
 class BoundedReplaySWAManager(SlidingWindowManager):
-    """Keeps the blocks a prefix hit's replay writes and reads.
+    """Sliding-window KV kept out of prefix caching and rebuilt after a hit by
+    replaying its last `replay_tokens` tokens (`Request.replay_start`).
 
-    The scheduler admits a hit with all its tokens computed; the replayed ones
-    are recomputed from `replay_start`, whose window must stay allocated.
-    SlidingWindowManager would retire it as below the hit's window. DeepSeek's
-    one-window replay stays inside the block holding the window start.
+    Also keeps the blocks that replay writes and reads. The scheduler admits a
+    hit with all its tokens computed; the replayed ones are recomputed from
+    `replay_start`, whose window must stay allocated. SlidingWindowManager
+    would retire it as below the hit's window. DeepSeek's one-window replay
+    stays inside the block holding the window start.
     """
 
-    kv_cache_spec: BoundedReplaySWASpec
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Params(SlidingWindowManager.Params):
+        replay_tokens: int
+
+    @classmethod
+    def prefix_cacheable(cls, config):
+        return False
+
+    @classmethod
+    def prefix_replay_tokens(cls, config):
+        return config.params.replay_tokens
 
     def _replay_start(self, num_computed_tokens):
-        return max(num_computed_tokens - self.kv_cache_spec.replay_tokens, 0)
+        return max(num_computed_tokens - self.manager_config.params.replay_tokens, 0)
 
     def get_num_blocks_to_allocate(
         self,
@@ -146,13 +140,3 @@ class BoundedReplaySWAManager(SlidingWindowManager):
             self._replay_start(num_local_computed_tokens),
             num_external_computed_tokens,
         )
-
-
-def register_bounded_replay_spec():
-    # Registering first would leave vLLM's built-in specs unregistered.
-    KVCacheSpecRegistry._ensure_registered()
-    KVCacheSpecRegistry.register(
-        BoundedReplaySWASpec,
-        BoundedReplaySWAManager,
-        uniform_type_base_spec=BoundedReplaySWASpec,
-    )

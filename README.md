@@ -19,14 +19,14 @@ installing the package is all the setup there is.
 
 ## Install
 
-Each release supports one vLLM minor version, currently **vLLM 0.33**.
+Each release supports one vLLM minor version, currently **vLLM 0.35**.
 
 ```sh
 pip install aleph-alpha-inference
 ```
 
 This installs the supported vLLM as well. To serve Bienenelfe 1 from an existing
-vLLM 0.33 installation, such as the `vllm/vllm-openai:v0.33.0` image, without
+vLLM 0.35 installation, such as the `vllm/vllm-openai:v0.35.0` image, without
 touching its vLLM, torch or transformers:
 
 ```sh
@@ -63,7 +63,7 @@ lacks headers that torch's CUDA headers include, such as `cusparse.h`.
 Install them before serving Bienenelfe 1.1 from that image:
 
 ```sh
-apt-get install cuda-cccl-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0
+apt-get install cuda-cccl-13-2 libcusparse-dev-13-2 libcusolver-dev-13-2
 ```
 
 The compiled extensions go to `TORCH_EXTENSIONS_DIR` (torch's variable,
@@ -141,7 +141,6 @@ is ignored with a warning in the log, and its default applies:
 |---|---|
 | `BIENENELFE_VLLM_DECODE_FAST_PATH` | `1` (default): skip vLLM's KV-cache bookkeeping on decode steps that cross no block boundary. `0`: off. `check`: run the bookkeeping anyway and assert that skipping it would have changed nothing. Installed only on the vLLM minor version it was checked against. |
 | `BIENENELFE_VLLM_RELAX_FULL_GC` | `1` (default): run Python's full garbage collection 100x less often. `0`: keep the interpreter's threshold. |
-| `BIENENELFE_VLLM_GC_UNTRACK` | `1` (default): keep vLLM's per-request token, block-hash and block lists out of Python's cyclic garbage collection, whose pauses otherwise grow with the context length. `0`: leave them tracked. A backport that vLLM 0.34 ships itself; the switch has no effect there. |
 | `BIENENELFE_VLLM_DETERMINISTIC_MOE` | `1` (default): FlashInfer's CUTLASS MoE adds expert outputs in a fixed order, so repeated requests give identical logprobs, at up to 4% of the throughput. With more than one process (TP, PP, EP, multi-node), start with a fresh `VLLM_FLASHINFER_AUTOTUNE_CACHE_DIR`. `0`: vLLM's fused finalize, which is not deterministic. Installed only on the vLLM minor version it was checked against. |
 | `BIENENELFE_VLLM_STRIDE` | vLLM's repetition detection scans the output on every n-th generated token only. Default 32; `1` scans on every token, as vLLM does. |
 

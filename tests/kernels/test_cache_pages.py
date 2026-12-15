@@ -25,13 +25,15 @@ LENGTHS = [257, 644, 645, 17017]
 def _planned_caches(monkeypatch, blocks):
     import aleph_alpha_inference.kernels.vllm_backend as backend
     from vllm.v1.core.kv_cache_planning import get_kv_cache_config_from_groups
+    from vllm.v1.core.single_type_kv_cache_manager import (
+        FullAttentionManager,
+        SlidingWindowManager,
+    )
     from vllm.v1.kv_cache_interface import (
+        AttentionSpec,
         create_kv_cache_views,
-        FullAttentionSpec,
-        KVCacheGroupSpec,
+        KVCacheGroup,
         KVCacheLayout,
-        SlidingWindowSpec,
-        UniformTypeKVCacheSpecs,
     )
 
     cache_type = backend.SummaryCache
@@ -53,24 +55,25 @@ def _planned_caches(monkeypatch, blocks):
     )
     monkeypatch.setattr(backend, "get_current_vllm_config", lambda: config)
     kv = backend.serving_backend(16).customize_spec(
-        FullAttentionSpec(
+        AttentionSpec(
             block_size=PAGE, num_kv_heads=4, head_size=128, dtype=torch.bfloat16
         )
     )
     owners = {f"{owner}": kv for owner in range(OWNERS)}
-    swa = SlidingWindowSpec(
-        block_size=64,
-        num_kv_heads=4,
-        head_size=128,
-        dtype=torch.bfloat16,
+    swa = SlidingWindowManager.layer_config(
+        AttentionSpec(
+            block_size=64, num_kv_heads=4, head_size=128, dtype=torch.bfloat16
+        ),
         sliding_window=513,
     )
     groups = [
-        KVCacheGroupSpec(list(specs), UniformTypeKVCacheSpecs.from_specs(specs))
-        for specs in ({f"swa.{n}": swa for n in range(2)}, owners)
+        KVCacheGroup.from_layers({f"swa.{n}": swa for n in range(2)}),
+        KVCacheGroup.from_layers(
+            {name: FullAttentionManager.layer_config(kv) for name in owners}
+        ),
     ]
     stride = OWNERS * backend.record_bytes(cache_type, PAGE)
-    planned = get_kv_cache_config_from_groups(config, groups, blocks * stride)
+    planned = get_kv_cache_config_from_groups(config, groups, blocks)
     # The production plan: owners' pages set the block stride beside two SWA pages.
     assert {t.block_stride for t in planned.kv_cache_tensors} == {stride}
     raw = torch.zeros(blocks * stride, device="cuda", dtype=torch.uint8)

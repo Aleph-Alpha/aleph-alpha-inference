@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 import torch
 from vllm.config import VllmConfig
-from vllm.v1.kv_cache_interface import SlidingWindowSpec
+from vllm.v1.kv_cache_interface import AttentionSpec
 
 from tensor_asserts import assert_equal
 
@@ -36,12 +36,8 @@ def build(
         rswa_window=None,
         is_mm_prefix_lm=False,
     )
-    spec = SlidingWindowSpec(
-        block_size=page,
-        num_kv_heads=4,
-        head_size=128,
-        dtype=torch.bfloat16,
-        sliding_window=513,
+    spec = AttentionSpec(
+        block_size=page, num_kv_heads=4, head_size=128, dtype=torch.bfloat16
     )
     builder = CuteSWAMetadataBuilder(spec, [], config, torch.device("cuda"))
     table = torch.arange(3 * 256, device="cuda", dtype=torch.int32).view(3, 256)
