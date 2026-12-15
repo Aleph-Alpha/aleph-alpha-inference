@@ -1,5 +1,16 @@
 # Changelog
 
+## [4.0.0](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v3.1.0...v4.0.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* support vLLM 0.35 ([#27](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/27))
+
+### Features
+
+* support vLLM 0.35 ([#27](https://github.com/Aleph-Alpha/aleph-alpha-inference/issues/27)) ([fd23ecd](https://github.com/Aleph-Alpha/aleph-alpha-inference/commit/fd23ecd159a77efab78065d766d5f00914cccb94))
+
 ## [3.1.0](https://github.com/Aleph-Alpha/aleph-alpha-inference/compare/v3.0.1...v3.1.0) (2026-12-12)
 
 
