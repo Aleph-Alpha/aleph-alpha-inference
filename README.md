@@ -63,7 +63,7 @@ lacks headers that torch's CUDA headers include, such as `cusparse.h`.
 Install them before serving Bienenelfe 1.1 from that image:
 
 ```sh
-apt-get install cuda-cccl-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0
+apt-get install cuda-cccl-13-2 libcusparse-dev-13-2 libcusolver-dev-13-2
 ```
 
 The compiled extensions go to `TORCH_EXTENSIONS_DIR` (torch's variable,
